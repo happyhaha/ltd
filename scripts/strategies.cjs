@@ -6,14 +6,16 @@ const N = +process.argv[2] || 3;
 const S = {
   'Все башни (адаптивно)': C.TYPES,
   'Только лучники': ['archer'],
-  'Только арбалетчики': ['crossbow'],
+  'Только баллисты': ['ballista'],
   'Только катапульты': ['catapult'],
   'Только молоты': ['stone'],
   'Только маги': ['mage'],
+  'Только снежные': ['frost'],
   'Лучники + знамёна': ['archer', 'banner'],
-  'Арбалеты + знамёна': ['crossbow', 'banner'],
-  'Лучники + арбалеты': ['archer', 'crossbow'],
-  'Без колющих': ['catapult', 'stone', 'mage', 'banner'],
+  'Баллисты + знамёна': ['ballista', 'banner'],
+  'Лучники + снежные': ['archer', 'frost'],
+  'Молоты + катапульты': ['stone', 'catapult'],
+  'Без колющих': ['catapult', 'stone', 'mage', 'frost', 'banner'],
 };
 function play(seed, typesA, typesB, mercs) {
   const g = C.newGame(seed);
@@ -35,7 +37,7 @@ for (const [name, types] of Object.entries(S)) {
     if (me.trust <= 0) pveDead++; pveWave += Math.min(g.day, C.DAYS); pveHp += Math.max(0, me.trust);
     for (const h of me.history) { leaks[h.day] += h.comp / N; }
     const d = play(2000 + k * 31, types, C.TYPES, true);
-    if (d.over.winner === 0) pvpWin++; else if (d.over.winner === 1) pvpLoss++;
+    const w = d.over ? d.over.winner : null; if (w === 0) pvpWin++; else if (w === 1) pvpLoss++;
   }
   const bad = leaks.map((v, i) => [i, v]).filter(([i, v]) => i && v >= 2).map(([i, v]) => `${i}(${v.toFixed(0)})`);
   rows.push({ name, dead: pveDead, wave: pveWave / N, hp: pveHp / N, win: pvpWin, loss: pvpLoss, bad });
