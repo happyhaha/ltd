@@ -214,7 +214,7 @@ const Core = (function () {
       for (const o of this.shops) {
         if (o.st.aura) continue;
         let dmg = 0, rng = 0;
-        for (const a of this.shops) if (a.st.aura && Math.hypot(a.x - o.x, a.lat - o.lat) <= a.st.aura.r + EPS) { dmg = Math.max(dmg, a.st.aura.dmg); rng = Math.max(rng, a.st.aura.range); }
+        for (const a of this.shops) if (a.st.aura && Math.sqrt((a.x - o.x) * (a.x - o.x) + (a.lat - o.lat) * (a.lat - o.lat)) <= a.st.aura.r + EPS) { dmg = Math.max(dmg, a.st.aura.dmg); rng = Math.max(rng, a.st.aura.range); }
         o.dmgMul += dmg; o.range += rng;
       }
       for (const s of this.shops) if (s.rate > 0 && s.range > s.d) { const h = Math.sqrt(s.range * s.range - s.d * s.d); s.xin = s.x - h; s.xout = s.x + h; }

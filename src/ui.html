@@ -507,7 +507,7 @@ function renderHUD() {
   else { ph.textContent = 'Конец матча'; ph.className = 'chip'; }
   trustBar(0); trustBar(1);
   $('hCoins').innerHTML = ICO.coin + fmt(me.coins); $('hInfl').innerHTML = ICO.infl + me.influence;
-  $('hRival').textContent = g.phase === 'morning' ? (mode === 'mp' ? (mpOpp()?.presence?.ready && mpOpp().presence.day === g.day ? 'готов к волне' : 'готовится…') : 'готовится…') : 'башен ' + rv.shops.length + ' · наёмников ' + sentBy(1);
+  $('hRival').textContent = mode === 'mp' && mp && mp.started && !linkOk() ? 'нет связи…' : g.phase === 'morning' ? (mode === 'mp' ? (mpOpp()?.presence?.ready && mpOpp().presence.day === g.day ? 'готов к волне' : 'готовится…') : 'готовится…') : 'башен ' + rv.shops.length + ' · наёмников ' + sentBy(1);
 }
 function sentBy(i) { const o = g.sides[1 - i]; return o.history.reduce((a, h) => a + h.incoming.length, 0) + (g.phase === 'day' ? o.incoming.length : 0); }
 
@@ -552,7 +552,7 @@ function renderPanel() {
     return;
   }
   if (g.phase !== 'morning') { P.innerHTML = '<p class="hint" style="text-align:center">…</p>'; return; }
-  if (mode === 'mp' && mp && mp.ready) { P.innerHTML = waveHTML(g.day, 'Волна: ') + `<p class="hint" style="text-align:center;margin:18px 0">${mp.lost ? 'Соперник отключился. Можно вернуться в меню через кнопку «?».' : 'Вы готовы. Ждём, пока соперник закончит подготовку…'}</p>`; return; }
+  if (mode === 'mp' && mp && mp.ready) { P.innerHTML = waveHTML(g.day, 'Волна: ') + `<p class="hint" id="mpStat" style="text-align:center;margin:14px 0 8px">${mpStatus()}</p><div id="mpMenu"></div>`; return; }
   const tabs = [['street', 'Поле'], ['intr', 'Наёмники'], ['council', 'Король'], ['conn', 'Шахта']];
   let body = '';
   if (tab === 'street') {
@@ -595,6 +595,7 @@ function updateDayStats() {
 $('panel').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const d = b.dataset;
+  if (d.menu) { leaveGame(); mode = 'bot'; g = C.newGame(1); shownPhase = null; renderPanel(); showMenu(); return; }
   if (d.tab) { tab = d.tab; renderPanel(); return; }
   if (d.s) { if (d.s === 'pause') paused = !paused; else { speed = +d.s; paused = false; } renderPanel(); return; }
   if (b.id === 'bGo') { beginDay(); return; }
@@ -672,39 +673,62 @@ function peerRoom() {
   return { join(name, role) { return new Promise((resolve, reject) => {
     const hostId = 'zastava-v1-' + name;
     const peer = role === 'host' ? new Peer(hostId, opts) : new Peer(opts);
-    let conn = null, mine = {}, other = null, cur = Object.freeze([]), left = false, done = false, tries = 0, seen = 0;
+    // other — последнее известное состояние соперника: при обрыве оно НЕ стирается,
+    // чтобы после переподключения игра продолжилась с того же места
+    let conn = null, mine = {}, other = null, oppId = null, paired = null, cur = Object.freeze([]);
+    let left = false, done = false, tries = 0, seen = 0, lastDial = 0, ever = false;
     const subs = [];
     const snap = () => { const a = [{ peer: peer.id, isMe: true, sameTab: true, presence: Object.freeze({ ...mine }) }];
-      if (conn && conn.open && other) a.push({ peer: conn.peer, isMe: false, sameTab: false, presence: other }); return Object.freeze(a); };
+      if (other && oppId) a.push({ peer: oppId, isMe: false, sameTab: false, presence: other }); return Object.freeze(a); };
     const fire = () => { cur = snap(); setTimeout(() => subs.forEach(f => f({ peers: cur })), 0); };
-    const send = () => { if (conn && conn.open) try { conn.send({ t: 'p', pr: mine }); } catch (e) {} };
+    const open = () => !!(conn && conn.open);
+    const send = () => { if (open()) try { conn.send({ t: 'p', pr: mine }); } catch (e) {} };
     const attach = c => {
-      conn = c;
-      c.on('open', () => { send(); fire(); });
-      c.on('data', d => { if (d && d.t === 'p' && d.pr && typeof d.pr === 'object') { seen = Date.now(); other = Object.freeze({ ...d.pr }); fire(); } });
-      c.on('close', () => { if (conn === c) { conn = null; other = null; fire(); } });
+      const old = conn; conn = c;
+      if (old && old !== c) try { old.close(); } catch (e) {}
+      c.on('open', () => { if (conn !== c) return; ever = true; seen = Date.now(); send(); fire(); });
+      c.on('data', d => { if (conn !== c) return; seen = Date.now(); if (d && d.t === 'p' && d.pr && typeof d.pr === 'object') { oppId = c.peer; other = Object.freeze({ ...d.pr }); fire(); } });
+      c.on('close', () => { if (conn === c) { conn = null; fire(); } });
       c.on('error', () => {});
     };
+    // гость сам набирает хозяина заново, не чаще раза в 3 с
+    const dial = force => {
+      if (left || role === 'host' || open() || peer.disconnected || peer.destroyed) return;
+      if (!force && Date.now() - lastDial < 3000) return;
+      lastDial = Date.now();
+      try { attach(peer.connect(hostId, { reliable: true })); } catch (e) {}
+    };
+    const revive = () => { if (!left && peer.disconnected && !peer.destroyed) try { peer.reconnect(); } catch (e) {} };
     const api = {
       presence(p) { mine = { ...mine, ...p }; for (const k in p) if (p[k] === null) delete mine[k]; send(); fire(); return Promise.resolve(); },
       peers() { return cur; },
       onPeers(f) { subs.push(f); setTimeout(() => f({ peers: cur }), 0); return () => {}; },
-      leave() { left = true; try { peer.destroy(); } catch (e) {} return Promise.resolve(); },
+      leave() { left = true; clearInterval(beat); document.removeEventListener('visibilitychange', vis); try { peer.destroy(); } catch (e) {} return Promise.resolve(); },
+      linked() { return open() && Date.now() - seen < 10000; },
+      _drop() { try { conn && conn.close(); } catch (e) {} },
     };
-    const dial = () => { if (!left) attach(peer.connect(hostId, { reliable: true })); };
-    // пульс: каждые 3 с шлём своё состояние; 12 с тишины — соперник считается отключившимся
+    // пульс каждые 2,5 с: шлём своё состояние; зависшее соединение закрываем и набираем заново
     const beat = setInterval(() => {
-      if (left) { clearInterval(beat); return; }
-      send();
-      if (other && Date.now() - seen > 12000) { other = null; fire(); }
-    }, 3000);
-    peer.on('open', () => { cur = snap(); if (role !== 'host') dial(); if (!done) { done = true; resolve(api); } });
-    peer.on('connection', c => { if (role !== 'host' || (conn && conn.open)) { c.on('open', () => c.close()); return; } attach(c); });
+      if (left) return;
+      revive(); send();
+      if (open() && seen && Date.now() - seen > 15000) { try { conn.close(); } catch (e) {} conn = null; fire(); }
+      if (!open()) dial();
+    }, 2500);
+    // телефон вернулся из фона или экран включился — сразу проверяем связь
+    const vis = () => { if (document.hidden || left) return; revive(); send(); dial(true); };
+    document.addEventListener('visibilitychange', vis);
+    addEventListener('online', vis);
+    peer.on('open', () => { cur = snap(); if (role !== 'host') dial(true); if (!done) { done = true; resolve(api); } });
+    peer.on('connection', c => {
+      // хозяин принимает только своего соперника (в том числе когда он переподключается)
+      if (role !== 'host' || (paired && c.peer !== paired)) { c.on('open', () => c.close()); return; }
+      paired = c.peer; attach(c);
+    });
     peer.on('error', e => {
-      if (e && e.type === 'peer-unavailable' && role !== 'host' && tries++ < 45) { setTimeout(dial, 2000); return; }
+      if (e && e.type === 'peer-unavailable' && role !== 'host') { if (ever || tries++ < 45) setTimeout(() => dial(true), 2500); return; }
       if (!done) { done = true; reject(e); }
     });
-    peer.on('disconnected', () => { if (!left) try { peer.reconnect(); } catch (e) {} });
+    peer.on('disconnected', () => setTimeout(revive, 1000));
   }); } };
 }
 let roomP = null;
@@ -716,6 +740,8 @@ function mpOpp() {
   if (mp.oppPeer) return ps.find(p => p.peer === mp.oppPeer) || null;
   return ps.sort((a, b) => a.peer < b.peer ? -1 : 1)[0] || null;
 }
+// есть ли сейчас живая связь с соперником (комната Claude такого не сообщает — считаем, что есть)
+function linkOk() { return !(mp && mp.room && mp.room.linked) || mp.room.linked(); }
 function myPeer() { return mp?.room?.peers().find(p => p.isMe && p.sameTab)?.peer || null; }
 async function joinGame(code, role) {
   mode = 'mp'; mp = { code, role, ready: false, room: null, oppPeer: null, lost: false, started: false };
@@ -770,6 +796,21 @@ function applyOpp(st) { // данные от другого игрока: про
     && Number.isInteger(sh.col) && sh.col >= 0 && sh.col < 10 && !seen.has(sh.col + ':' + sh.side + ':' + sh.row) && seen.add(sh.col + ':' + sh.side + ':' + sh.row))
     .slice(0, 40).map(sh => ({ id: num(sh.id, 0) | 0, type: sh.type, up: ['a', 'b', 'a2', 'b2'].includes(sh.up) ? sh.up : false, col: sh.col, side: sh.side, row: sh.row, builtDay: num(sh.builtDay, 0), invested: num(sh.invested, 0), stock: 1e9 }));
 }
+// текст ожидания: ждём хода соперника или восстанавливаем связь
+function mpStatus() {
+  if (mp.lost) return 'Связь с соперником потеряна. Можно подождать или выйти в меню.';
+  if (!linkOk()) return 'Нет связи с соперником, переподключаемся… ' + (mp.offSince ? Math.round((Date.now() - mp.offSince) / 1000) + ' с' : '');
+  return 'Вы готовы. Ждём, пока соперник закончит подготовку…';
+}
+function mpTick() { // раз в секунду: следим за связью и обновляем подписи
+  if (mode !== 'mp' || !mp || !mp.started) return;
+  const ok = linkOk();
+  if (!ok && !mp.offSince) mp.offSince = Date.now();
+  if (ok && mp.offSince) { if (Date.now() - mp.offSince > 5000) toast('Связь с соперником восстановлена'); mp.offSince = 0; mpCheck(); }
+  const st = $('mpStat'); if (st) st.textContent = mpStatus();
+  const mm = $('mpMenu'); if (mm) mm.innerHTML = (mp.lost || (mp.offSince && Date.now() - mp.offSince > 45000)) ? '<button class="btn alt" style="width:100%" data-menu="1">Выйти в меню</button>' : '';
+}
+setInterval(mpTick, 1000);
 function mpReady() {
   if (!mp || mp.ready || g.phase !== 'morning') return;
   mp.ready = true; sel = null;
@@ -889,6 +930,7 @@ function loop(now) {
 // точка клетки на экране (для автотестов)
 window.__bz = { cell(col, side, row) { const R = rects().find(r => r.si === 0); if (!R) return null; const p = cellXY(R, col, side, row), r = cv.getBoundingClientRect();
   return R.hor ? { x: r.left + R.sx + p.y, y: r.top + R.sy + R.cs * 5 - p.x, hor: true, cs: R.cs } : { x: r.left + R.sx + p.x, y: r.top + R.sy + p.y, hor: false, cs: R.cs }; },
+  drop() { mp?.room?._drop?.(); },
   auto() { if (g.phase === 'morning' && mode === 'bot') { C.botMorning(g, 0, 'balanced'); renderPanel(); } }, day: () => g.day, phase: () => g.phase, shops: () => g.sides[0].shops.map(s => ({ col: s.col, side: s.side, row: s.row, up: s.up })) };
 const H = window.claude?.hot;
 if (H?.ready) H.ready(start); else start(H?.data ?? {});
