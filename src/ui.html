@@ -502,7 +502,7 @@ function renderHUD() {
   $('hDay').textContent = 'Волна ' + Math.min(g.day, C.DAYS) + '/' + C.DAYS;
   const ph = $('hPhase');
   if (g.phase === 'morning') { ph.textContent = mp && mp.ready ? 'ждём' : 'до боя ' + Math.ceil(g.morningLeft) + ' с'; ph.className = 'chip' + (g.morningLeft < 10 ? ' hot' : ''); }
-  else if (g.phase === 'day') { ph.textContent = C.waveSummary(g.day).fair ? 'Тролли!' : 'Волна'; ph.className = 'chip'; }
+  else if (g.phase === 'day') { ph.textContent = { rest: 'Передышка', peak: 'Сильная волна', boss: 'Вожаки!' }[C.waveSummary(g.day).tag] || 'Волна'; ph.className = 'chip'; }
   else if (g.phase === 'evening') { ph.textContent = 'Итоги'; ph.className = 'chip'; }
   else { ph.textContent = 'Конец матча'; ph.className = 'chip'; }
   trustBar(0); trustBar(1);
@@ -521,9 +521,10 @@ function renderViews() {
 $('views').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); });
 
 // ------------------------------------------------------------ нижняя панель
+const TAGTXT = { rest: 'передышка', peak: 'сильная волна', boss: 'вожаки!' };
 function waveHTML(day, label) {
   const w = C.waveSummary(day);
-  return `<div class="wave"><b>${label}${w.fair ? ' · вожаки!' : ''}</b>` + w.groups.map(gr =>
+  return `<div class="wave"><b>${label}${TAGTXT[w.tag] || ''}</b>` + w.groups.map(gr =>
     `<span class="nw">${img('e', gr.type, '', 26)}${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small></span>`).join('') + '</div>';
 }
 // против какой брони атака сильна и слаба
@@ -619,6 +620,11 @@ cv.addEventListener('pointerdown', e => {
 });
 
 // ------------------------------------------------------------ фазы
+// «Стая волков ×3, Орда» вместо повторов
+function mercList(ids) {
+  const n = {}; for (const id of ids) n[id] = (n[id] || 0) + 1;
+  return Object.entries(n).map(([id, k]) => C.INTR[id].name + (k > 1 ? ' ×' + k : '')).join(', ');
+}
 function beginDay() {
   if (g.phase !== 'morning') return;
   if (mode === 'mp') { mpReady(); return; }
@@ -628,7 +634,7 @@ function startWave() {
   sel = null; C.startDay(g); acc = 0; paused = false;
   setView('both'); renderPanel();
   const inc = g.sides[0].incoming;
-  if (inc.length) toast('Соперник прислал наёмников: ' + inc.map(id => C.INTR[id].name).join(', '), true, 3500);
+  if (inc.length) toast('Соперник прислал: ' + mercList(inc), true, 3500);
   else toast('Волна пошла');
 }
 function onPhase() {
@@ -834,6 +840,7 @@ function showIntro() {
   <ul><li><b>Подготовка.</b> Видно, какие враги идут. Ставьте башни у дороги: каждая бьёт врагов в пределах дальности. За каждого убитого — золото.</li>
   <li><b>Атака и броня.</b> У каждой башни свой тип атаки, у каждого врага — своя броня. Цветной значок рядом с полосой здоровья врага — его броня. Подбирайте башни под волну.</li>
   <li><b>Улучшения.</b> У башни три уровня. Нажмите на свою башню: на втором уровне выбираете одну из двух веток, на третьем усиливаете выбранную.</li>
+  <li><b>Ритм волн.</b> После сильной волны обычно идёт передышка со слабыми врагами — время развиться. Сильные волны бьют по однообразной обороне: на каждую нужна своя башня.</li>
   <li><b>Король.</b> Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам, пока ждут.</li>
   <li><b>Наёмники.</b> За кристаллы отправляйте врагов на поле соперника. Каждый найм навсегда увеличивает ваш доход.</li>
   <li><b>Победа.</b> Король соперника пал, или после 30 волн ваш Король здоровее.</li></ul>
@@ -845,7 +852,7 @@ function showIntro() {
 function showEvening() {
   const [a, b] = g.sides, ha = a.history.at(-1), hb = b.history.at(-1);
   const row = (t, x, y) => `<div>${t}</div><div class="me">${x}</div><div class="rv">${y}</div>`;
-  const inc = ha.incoming.length ? 'Соперник присылал наёмников: ' + ha.incoming.map(id => C.INTR[id].name).join(', ') + '.' : 'Соперник в эту волну наёмников не присылал.';
+  const inc = ha.incoming.length ? 'Соперник присылал: ' + mercList(ha.incoming) + '.' : 'Соперник в эту волну наёмников не присылал.';
   openOv(`<h2>Итоги волны ${g.day}</h2><p class="lead">${inc}</p>
   <div class="tbl"><div class="h"></div><div class="h">Вы</div><div class="h">Соперник</div>
   ${row('Убито врагов', ha.sat, hb.sat)}${row('Прорвалось', ha.comp, hb.comp)}${row('Золото за убийства', fmt(ha.earned), fmt(hb.earned))}
