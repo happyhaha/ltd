@@ -1,0 +1,14 @@
+{
+  "name": "zastava",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Застава — дуэль башен для браузера (lane tower defense)",
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "test": "node tests/sim.test.cjs",
+    "balance": "node scripts/balance.cjs"
+  },
+  "devDependencies": {
+    "peerjs": "1.5.4"
+  }
+}
