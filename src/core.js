@@ -77,7 +77,7 @@ const Core = (function () {
       boss:    { name: 'Тролль-вожак', plural: 'троллей', armor: 'fort', desire: 70, speed: 0.5, wallet: 40, serve: 5.5, drain: 2.5, penalty: 14, regen: 0.006, ability: 'восстанавливает здоровье' },
     },
     waves: {
-      interval: 1.2, bossInterval: 6, desireGrowth: 0.35, desireQuad: 0.02, walletGrowth: 0.08,
+      interval: 1.2, bossInterval: 6, hpMul: 0.7, desireGrowth: 0.35, desireQuad: 0.02, walletGrowth: 0.08,
       days: [
         { groups: [['goblin', 8]] },
         { groups: [['berserk', 4]] },
@@ -156,7 +156,8 @@ const Core = (function () {
     return r;
   }
   // здоровье врагов растёт всё быстрее: линейно плюс квадрат, чтобы поздние волны догоняли экономику
-  const dayScale = d => 1 + BAL.waves.desireGrowth * (d - 1) + (BAL.waves.desireQuad || 0) * (d - 1) * (d - 1);
+  // hpMul — общий множитель здоровья всех врагов (0.7 = на 30% слабее)
+  const dayScale = d => (BAL.waves.hpMul || 1) * (1 + BAL.waves.desireGrowth * (d - 1) + (BAL.waves.desireQuad || 0) * (d - 1) * (d - 1));
   const walletScale = d => 1 + BAL.waves.walletGrowth * (d - 1);
 
   // groups: [{type,count,mul,intr}] -> пропорциональное чередование
