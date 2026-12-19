@@ -6,7 +6,8 @@
   "scripts": {
     "build": "node scripts/build.cjs",
     "test": "node tests/sim.test.cjs",
-    "balance": "node scripts/balance.cjs"
+    "balance": "node scripts/balance.cjs",
+    "docs": "node scripts/design.cjs"
   },
   "devDependencies": {
     "peerjs": "1.5.4"

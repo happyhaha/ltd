@@ -93,9 +93,9 @@ const Core = (function () {
     council: {
       trust: 100, finalTime: 10,
       upgrades: {
-        reception: { name: 'Меч короля', what: 'Король быстрее добивает прорвавшихся', costs: [3, 5, 8], values: [1, 1.4, 1.9, 2.5] },
-        authority: { name: 'Стены',      what: '+15 к здоровью Короля и его максимуму', costs: [3, 5, 8], values: [0, 15, 30, 45] },
-        heralds:   { name: 'Лекари',     what: 'Каждый вечер лечат Короля',            costs: [3, 5, 8], values: [0, 3, 6, 9] },
+        reception: { name: 'Меч короля', what: 'Король быстрее добивает прорвавшихся', bonus: 2, costs: [3, 5, 8], values: [1, 1.4, 1.9, 2.5] },
+        authority: { name: 'Стены',      what: '+15 к здоровью Короля и его максимуму', bonus: 2, costs: [3, 5, 8], values: [0, 15, 30, 45] },
+        heralds:   { name: 'Лекари',     what: 'Каждый вечер лечат Короля',            bonus: 2, costs: [3, 5, 8], values: [0, 3, 6, 9] },
       },
     },
   };
@@ -303,7 +303,7 @@ const Core = (function () {
         const U = BAL.council.upgrades[a.id], lv = s.upg[a.id];
         if (!U || lv >= U.costs.length) return no('Максимальный уровень');
         if (s.influence < U.costs[lv]) return no('Не хватает кристаллов');
-        s.influence -= U.costs[lv]; s.upg[a.id]++;
+        s.influence -= U.costs[lv]; s.upg[a.id]++; s.bonus += U.bonus || 0; // как в Legion TD: улучшение Короля тоже даёт доход
         if (a.id === 'authority') { const d = U.values[lv + 1] - U.values[lv]; s.trustMax += d; s.trust += d; }
         return ok();
       }

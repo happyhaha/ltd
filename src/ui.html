@@ -566,15 +566,15 @@ function renderPanel() {
       B.intrigues.map(I => `<div class="li"><span class="ics">${I.groups.map(([t]) => img('e', t, '', 32)).join('')}</span><div class="tx"><b>${I.name}${counts[I.id] ? ` · нанято ×${counts[I.id]}` : ''}</b><small>${I.what} · +${I.bonus} к доходу</small></div>
       <button class="btn sm" data-intr="${I.id}" ${me.influence < I.cost ? 'disabled' : ''}>${ICO.infl}${I.cost}</button></div>`).join('') + '</div>';
   } else if (tab === 'council') {
-    body = `<p class="hint" style="margin-top:0">Прорвавшиеся враги бьются с Королём по одному, остальные пока бьют по стенам. Здоровье Короля на нуле — поражение.</p><div class="list">` +
+    body = `<p class="hint" style="margin-top:0">Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам. Каждое улучшение Короля навсегда добавляет доход.</p><div class="list">` +
       Object.entries(B.council.upgrades).map(([id, U]) => { const lv = me.upg[id], max = lv >= U.costs.length;
-        return `<div class="li"><div class="tx"><b>${U.name}<span class="lv">${U.costs.map((_, i) => `<i class="${i < lv ? 'on' : ''}"></i>`).join('')}</span></b><small>${U.what}</small></div>
+        return `<div class="li"><div class="tx"><b>${U.name}<span class="lv">${U.costs.map((_, i) => `<i class="${i < lv ? 'on' : ''}"></i>`).join('')}</span></b><small>${U.what} · +${U.bonus} к доходу</small></div>
         <button class="btn sm" data-cou="${id}" ${max || me.influence < U.costs[lv] ? 'disabled' : ''}>${max ? 'макс.' : ICO.infl + U.costs[lv]}</button></div>`; }).join('') + '</div>';
   } else {
     const c = B.eco.connCost(me.conn);
     body = `<div class="list"><div class="li"><div class="tx"><b>Шахты: ${me.conn}</b><small>Каждая шахта даёт +1 кристалл за волну. Следующая дороже.</small><small>Сейчас за волну: +${B.eco.influencePerDay + me.conn} кристаллов</small></div>
       <button class="btn sm" data-conn="1" ${me.coins < c ? 'disabled' : ''}>${ICO.coin}${c}</button></div>
-      <div class="li"><div class="tx"><b>Доход золота за волну: ${B.eco.baseIncome + me.bonus}</b><small>База ${B.eco.baseIncome} + наёмники ${me.bonus}</small></div></div></div>`;
+      <div class="li"><div class="tx"><b>Доход золота за волну: ${B.eco.baseIncome + me.bonus}</b><small>База ${B.eco.baseIncome} + наёмники и улучшения Короля ${me.bonus}</small></div></div></div>`;
   }
   P.innerHTML = waveHTML(g.day, 'Волна: ') +
     `<div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" aria-pressed="${tab === k}">${t}${k === 'intr' && me.ordered.length ? ' · ' + me.ordered.length : ''}</button>`).join('')}</div>
