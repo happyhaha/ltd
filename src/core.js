@@ -22,7 +22,7 @@ const Core = (function () {
   };
 
   // ---------------------------------------------------------------- баланс (черновик)
-  // rate = урон в секунду, range = дальность в клетках. У каждой башни два улучшения на выбор (a и b).
+  // rate = урон в секунду, range = дальность в клетках. Три уровня: база → ветка a или b → a2 или b2.
   const BAL = {
     street: { length: 10, rows: 2, road: 1 },
     dt: 0.05,
@@ -30,27 +30,39 @@ const Core = (function () {
       archer: { name: 'Лучники', atk: 'pierce', cost: 30, role: 'дёшево и быстро',
         base: { rate: 1.6, range: 2.2 },
         ups: { a: { name: 'Меткие стрелки', cost: 30, rate: 3.0, range: 2.7, what: 'больше урона и дальности' },
-               b: { name: 'Залп', cost: 35, rate: 1.9, range: 2.3, targets: 2, what: 'стреляют сразу по 2 врагам' } } },
+               b: { name: 'Залп', cost: 35, rate: 1.9, range: 2.3, targets: 2, what: 'стреляют сразу по 2 врагам' },
+               a2: { name: 'Снайперы', cost: 70, rate: 4.4, range: 3.0, what: 'очень сильный и дальний выстрел' },
+               b2: { name: 'Шквал стрел', cost: 75, rate: 3.2, range: 2.5, targets: 3, what: 'стреляют сразу по 3 врагам' } } },
       crossbow: { name: 'Арбалетчики', atk: 'pierce', cost: 45, role: 'бьют очень далеко',
-        base: { rate: 2.4, range: 3.6 },
+        base: { rate: 2.2, range: 3.6 },
         ups: { a: { name: 'Бронебойные болты', cost: 40, rate: 3.0, range: 3.6, pierceArmor: true, what: 'броня врага не снижает урон' },
-               b: { name: 'Дозорная вышка', cost: 40, rate: 3.4, range: 4.4, what: 'ещё дальше и сильнее' } } },
+               b: { name: 'Дозорная вышка', cost: 40, rate: 3.4, range: 4.4, what: 'ещё дальше и сильнее' },
+               a2: { name: 'Осадные болты', cost: 90, rate: 4.0, range: 3.8, pierceArmor: true, what: 'броня не спасает, урон намного выше' },
+               b2: { name: 'Сторожевая башня', cost: 80, rate: 4.8, range: 5.2, what: 'достаёт почти всю дорогу' } } },
       catapult: { name: 'Катапульта', atk: 'siege', cost: 50, role: 'задевает соседних врагов',
         base: { rate: 1.7, range: 3.0, splash: { r: 0.8, k: 0.4 } },
         ups: { a: { name: 'Огненные снаряды', cost: 45, rate: 1.9, range: 3.0, splash: { r: 0.8, k: 0.4 }, burn: { dps: 1.2, t: 3 }, what: 'поджигает: урон ещё 3 с' },
-               b: { name: 'Тяжёлые ядра', cost: 45, rate: 2.5, range: 3.2, splash: { r: 1.0, k: 0.5 }, what: 'сильнее, взрыв шире' } } },
+               b: { name: 'Тяжёлые ядра', cost: 45, rate: 2.5, range: 3.2, splash: { r: 1.0, k: 0.5 }, what: 'сильнее, взрыв шире' },
+               a2: { name: 'Напалм', cost: 80, rate: 2.7, range: 3.2, splash: { r: 0.9, k: 0.45 }, burn: { dps: 2.6, t: 4 }, what: 'сильный поджог на 4 с' },
+               b2: { name: 'Требушет', cost: 85, rate: 3.8, range: 3.6, splash: { r: 1.3, k: 0.55 }, what: 'огромный взрыв' } } },
       stone: { name: 'Молот', atk: 'impact', cost: 40, role: 'сильный удар вблизи',
         base: { rate: 2.6, range: 1.8 },
         ups: { a: { name: 'Землетрясение', cost: 35, rate: 2.1, range: 2.0, aoe: true, what: 'бьёт всех врагов в зоне' },
-               b: { name: 'Оглушающий молот', cost: 35, rate: 3.2, range: 1.9, slow: 0.6, what: 'сильно замедляет цель' } } },
+               b: { name: 'Оглушающий молот', cost: 35, rate: 3.2, range: 1.9, slow: 0.6, what: 'сильно замедляет цель' },
+               a2: { name: 'Разлом', cost: 70, rate: 3.2, range: 2.3, aoe: true, what: 'бьёт всех в зоне ещё сильнее' },
+               b2: { name: 'Громовой молот', cost: 70, rate: 4.8, range: 2.0, slow: 0.45, what: 'почти останавливает цель' } } },
       mage: { name: 'Маг', atk: 'magic', cost: 55, role: 'замедляет цель',
         base: { rate: 2.8, range: 2.4, slow: 0.8 },
         ups: { a: { name: 'Ледяной маг', cost: 50, rate: 3.4, range: 2.6, slow: 0.55, what: 'сильное замедление' },
-               b: { name: 'Цепная молния', cost: 50, rate: 3.0, range: 2.6, slow: 0.8, chain: { n: 3, r: 1.4, k: 0.75 }, what: 'молния бьёт ещё 2 соседних врагов' } } },
+               b: { name: 'Цепная молния', cost: 50, rate: 3.0, range: 2.6, slow: 0.8, chain: { n: 3, r: 1.4, k: 0.75 }, what: 'молния бьёт ещё 2 соседних врагов' },
+               a2: { name: 'Архимаг льда', cost: 85, rate: 4.8, range: 2.8, slow: 0.4, what: 'цель почти замерзает' },
+               b2: { name: 'Буря', cost: 85, rate: 4.2, range: 2.8, slow: 0.8, chain: { n: 4, r: 1.6, k: 0.85 }, what: 'молния бьёт ещё 3 врагов' } } },
       banner: { name: 'Знамя', atk: null, cost: 40, role: 'усиливает соседние башни',
         base: { rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, range: 0 } },
         ups: { a: { name: 'Знамя ярости', cost: 40, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.55, range: 0 }, what: '+55% урона соседям' },
-               b: { name: 'Знамя дозора', cost: 35, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, range: 0.6 }, what: '+30% урона и +0.6 дальности соседям' } } },
+               b: { name: 'Знамя дозора', cost: 35, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, range: 0.6 }, what: '+30% урона и +0.6 дальности соседям' },
+               a2: { name: 'Боевой штандарт', cost: 70, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.9, range: 0 }, what: '+90% урона соседям' },
+               b2: { name: 'Штандарт дозора', cost: 65, rate: 0, range: 0, aura: { r: 2.1, dmg: 0.45, range: 0.9 }, what: '+45% урона и +0.9 дальности, радиус больше' } } },
     },
     // desire = здоровье, wallet = награда; serve/drain/penalty — бой с Королём (см. tick)
     buyers: {
@@ -65,18 +77,38 @@ const Core = (function () {
       boss:    { name: 'Тролль-вожак', plural: 'троллей', armor: 'fort', desire: 80, speed: 0.5, wallet: 40, serve: 5.5, drain: 2.5, penalty: 14, regen: 0.02, ability: 'восстанавливает здоровье' },
     },
     waves: {
-      interval: 1.2, bossInterval: 6, desireGrowth: 0.35, walletGrowth: 0.12,
+      interval: 1.2, bossInterval: 6, desireGrowth: 0.35, desireQuad: 0.02, walletGrowth: 0.08,
       days: [
         { groups: [['goblin', 8]] },
-        { groups: [['berserk', 5]] },
+        { groups: [['berserk', 4]] },
         { groups: [['goblin', 8], ['wolf', 4]] },
-        { groups: [['knight', 6]] },
+        { groups: [['knight', 4]] },
         { groups: [['warlock', 3], ['shaman', 2]] },
+        { groups: [['wolf', 10]] },
+        { groups: [['berserk', 6], ['shaman', 2]] },
+        { groups: [['knight', 5], ['goblin', 6]] },
+        { groups: [['ghost', 5], ['warlock', 2]] },
         { groups: [['boss', 1], ['goblin', 6]], fair: true },
+        { groups: [['golem', 2], ['knight', 3]] },
         { groups: [['wolf', 8], ['ghost', 4]] },
-        { groups: [['knight', 5], ['berserk', 4], ['shaman', 3]] },
-        { groups: [['golem', 3], ['warlock', 5]] },
-        { groups: [['boss', 2], ['ghost', 4], ['knight', 4]], fair: true },
+        { groups: [['berserk', 8], ['shaman', 3]] },
+        { groups: [['warlock', 6]] },
+        { groups: [['knight', 6], ['berserk', 4], ['shaman', 2]] },
+        { groups: [['goblin', 20]] },
+        { groups: [['golem', 3], ['warlock', 3]] },
+        { groups: [['ghost', 8], ['wolf', 6]] },
+        { groups: [['knight', 8], ['shaman', 3]] },
+        { groups: [['boss', 2], ['knight', 4]], fair: true },
+        { groups: [['warlock', 6], ['ghost', 4]] },
+        { groups: [['golem', 4], ['berserk', 6]] },
+        { groups: [['wolf', 14], ['goblin', 10]] },
+        { groups: [['knight', 8], ['warlock', 5], ['shaman', 3]] },
+        { groups: [['ghost', 10], ['golem', 2]] },
+        { groups: [['berserk', 10], ['shaman', 4]] },
+        { groups: [['golem', 5], ['knight', 5]] },
+        { groups: [['warlock', 8], ['ghost', 6], ['shaman', 2]] },
+        { groups: [['wolf', 10], ['berserk', 8], ['knight', 6]] },
+        { groups: [['boss', 3], ['golem', 3], ['warlock', 4]], fair: true },
       ],
     },
     eco: { startCoins: 130, baseIncome: 20, startInfluence: 2, influencePerDay: 2, morningTime: 60,
@@ -123,7 +155,8 @@ const Core = (function () {
     for (let c = 0; c < BAL.street.length; c++) for (const s of [-1, 1]) for (let w = 1; w <= BAL.street.rows; w++) r.push({ col: c, side: s, row: w });
     return r;
   }
-  const dayScale = d => 1 + BAL.waves.desireGrowth * (d - 1);
+  // здоровье врагов растёт всё быстрее: линейно плюс квадрат, чтобы поздние волны догоняли экономику
+  const dayScale = d => 1 + BAL.waves.desireGrowth * (d - 1) + (BAL.waves.desireQuad || 0) * (d - 1) * (d - 1);
   const walletScale = d => 1 + BAL.waves.walletGrowth * (d - 1);
 
   // groups: [{type,count,mul,intr}] -> пропорциональное чередование
@@ -264,6 +297,12 @@ const Core = (function () {
   function snapMorning(g) { g.snap = g.sides.map(s => ({ influence: s.influence, shops: s.shops.map(x => Object.assign({}, x)) })); }
   const shopAt = (s, col, side, row) => s.shops.find(x => x.col === col && x.side === side && x.row === row);
   const ok = (msg) => ({ ok: true, msg }), no = (msg) => ({ ok: false, msg });
+  // Уровни башни: false (1) → 'a' или 'b' (2) → 'a2' или 'b2' (3)
+  const level = up => !up ? 1 : up.length === 1 ? 2 : 3;
+  function nextUp(up, branch) {
+    if (!up) return branch === 'a' || branch === 'b' ? branch : null;
+    return up === 'a' || up === 'b' ? up + '2' : null;
+  }
   const refund = (g, sh) => sh.builtDay === g.day ? sh.invested : Math.floor(sh.invested / 2);
 
   function act(g, si, a) {
@@ -281,10 +320,11 @@ const Core = (function () {
       }
       case 'upgrade': {
         const sh = s.shops.find(x => x.id === a.id); if (!sh) return no('Нет башни');
-        if (sh.up) return no('Башню можно улучшить только один раз');
-        const U = BAL.shops[sh.type].ups[a.branch]; if (!U) return no('Выберите улучшение');
+        const next = nextUp(sh.up, a.branch);
+        if (!next) return no(sh.up ? 'Башня уже на третьем уровне' : 'Выберите улучшение');
+        const U = BAL.shops[sh.type].ups[next];
         if (s.coins < U.cost) return no('Не хватает золота');
-        s.coins -= U.cost; sh.up = a.branch; sh.invested += U.cost; return ok(sh);
+        s.coins -= U.cost; sh.up = next; sh.invested += U.cost; return ok(sh);
       }
       case 'sell': {
         const i = s.shops.findIndex(x => x.id === a.id); if (i < 0) return no('Нет башни');
@@ -447,8 +487,10 @@ const Core = (function () {
         consider({ kind: 'build', type: t, col: c.col, side: c.side, row: c.row }, BAL.shops[t].cost,
           s.shops.concat([{ type: t, up: false, col: c.col, side: c.side, row: c.row }]));
       }
-      for (const sh of s.shops) if (!sh.up) for (const br of ['a', 'b']) consider({ kind: 'upgrade', id: sh.id, branch: br }, BAL.shops[sh.type].ups[br].cost,
-        s.shops.map(x => x === sh ? Object.assign({}, x, { up: br }) : x));
+      for (const sh of s.shops) for (const br of (sh.up ? [null] : ['a', 'b'])) {
+        const nx = nextUp(sh.up, br); if (!nx) continue;
+        consider({ kind: 'upgrade', id: sh.id, branch: br }, BAL.shops[sh.type].ups[nx].cost, s.shops.map(x => x === sh ? Object.assign({}, x, { up: nx }) : x));
+      }
       if (!best) break;
       act(g, si, best.a);
     }
@@ -456,7 +498,9 @@ const Core = (function () {
     const want = style === 'aggressive' ? 4 : 3;
     if (day <= 6 && s.conn < want && s.coins >= BAL.eco.connCost(s.conn) + 25) act(g, si, { kind: 'conn' });
     // 4. Много золота: строим универсальные башни про запас
-    for (let k = 0; k < 3 && s.coins > 150; k++) {
+    for (let k = 0; k < 4 && s.coins > 150; k++) {
+      const up = s.shops.find(x => nextUp(x.up, 'a') && BAL.shops[x.type].ups[nextUp(x.up, 'a')].cost < s.coins - 60);
+      if (up && (k % 2 || !candidateCells(s).length)) { act(g, si, { kind: 'upgrade', id: up.id, branch: 'a' }); continue; }
       const c = candidateCells(s)[0]; if (!c) break;
       const t = c.row === 2 ? 'crossbow' : ['catapult', 'mage', 'stone', 'archer'][s.shops.length % 4];
       if (s.coins - BAL.shops[t].cost > 60) act(g, si, { kind: 'build', type: t, col: c.col, side: c.side, row: c.row }); else break;
@@ -484,6 +528,6 @@ const Core = (function () {
   }
 
   return { BAL, ARMOR, ATTACK, TYPES, INTR, DAYS, Street, newGame, act, startDay, tick, evening, nextMorning, botMorning,
-           waveSummary, dayBuyers, stats, cellPos, mult, vsArmor, allCells, shopAt, refund, capacity, rand };
+           waveSummary, dayBuyers, stats, cellPos, mult, vsArmor, allCells, shopAt, refund, capacity, rand, level, nextUp };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

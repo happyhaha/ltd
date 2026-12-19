@@ -5,7 +5,7 @@ let n = 0; const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
 
 function playBots(seed, sa, sb) {
   const g = C.newGame(seed);
-  for (let guard = 0; g.phase !== 'over' && guard < 40; guard++) {
+  for (let guard = 0; g.phase !== 'over' && guard < 80; guard++) {
     C.botMorning(g, 0, sa); C.botMorning(g, 1, sb); C.startDay(g);
     let t = 0; while (g.phase === 'day' && t++ < 40000) C.tick(g);
     assert(t < 40000, 'волна не закончилась');
@@ -39,7 +39,7 @@ ok('зеркальная симуляция для мультиплеера', ()
   const g1 = C.newGame(5), g2 = C.newGame(5);
   const pick = s => JSON.parse(JSON.stringify((({ coins, influence, conn, bonus, trust, trustMax, upg, shops, nextId, ordered, earnedTotal }) =>
     ({ coins, influence, conn, bonus, trust, trustMax, upg, shops, nextId, ordered, earnedTotal }))(s)));
-  for (let day = 1; day <= 10 && g1.phase !== 'over'; day++) {
+  for (let day = 1; day <= C.DAYS && g1.phase !== 'over'; day++) {
     C.botMorning(g1, 0, 'balanced'); C.botMorning(g1, 1, 'aggressive');
     Object.assign(g2.sides[0], pick(g1.sides[1])); Object.assign(g2.sides[1], pick(g1.sides[0]));
     C.startDay(g1); C.startDay(g2);

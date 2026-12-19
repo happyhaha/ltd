@@ -4,14 +4,14 @@ const styles = ['balanced', 'aggressive', 'defensive'];
 const N = +process.argv[2] || 6;
 function play(seed, sa, sb) {
   const g = C.newGame(seed);
-  for (let guard = 0; g.phase !== 'over' && guard < 50; guard++) {
+  for (let guard = 0; g.phase !== 'over' && guard < 80; guard++) {
     C.botMorning(g, 0, sa); C.botMorning(g, 1, sb); C.startDay(g);
     let n = 0; while (g.phase === 'day' && n++ < 40000) C.tick(g);
     if (g.phase === 'evening') C.nextMorning(g);
   }
   return g;
 }
-const t0 = Date.now(), towers = {}, ups = {}, leaksByDay = Array(11).fill(0), ends = [];
+const t0 = Date.now(), towers = {}, ups = {}, leaksByDay = Array(C.DAYS + 1).fill(0), ends = [];
 for (const sa of styles) for (const sb of styles) {
   const r = { A: 0, B: 0, d: 0, ko: 0, day: 0, trust: [], coins: [] };
   for (let k = 1; k <= N; k++) {
