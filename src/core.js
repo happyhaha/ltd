@@ -15,10 +15,10 @@ const Core = (function () {
     fort:   { name: 'Укреплённая', color: '#6b6158' },
   };
   const ATTACK = {
-    pierce: { name: 'Колющий', color: '#4caf50', vs: { light: 1.5, medium: 1.0, heavy: 0.6, magic: 1.0, fort: 0.7 } },
-    impact: { name: 'Дробящий', color: '#d9822b', vs: { light: 1.0, medium: 1.5, heavy: 1.0, magic: 0.6, fort: 0.9 } },
-    siege:  { name: 'Осадный', color: '#d0452e', vs: { light: 0.6, medium: 1.0, heavy: 1.5, magic: 1.0, fort: 1.3 } },
-    magic:  { name: 'Магия',   color: '#8a5cd6', vs: { light: 1.0, medium: 0.6, heavy: 1.0, magic: 1.5, fort: 0.9 } },
+    pierce: { name: 'Колющий', color: '#4caf50', vs: { light: 1.5, medium: 1.0, heavy: 0.6, magic: 1.0, fort: 0.85 } },
+    impact: { name: 'Дробящий', color: '#d9822b', vs: { light: 1.0, medium: 1.5, heavy: 1.0, magic: 0.6, fort: 1.0 } },
+    siege:  { name: 'Осадный', color: '#d0452e', vs: { light: 0.6, medium: 1.0, heavy: 1.5, magic: 1.0, fort: 1.4 } },
+    magic:  { name: 'Магия',   color: '#8a5cd6', vs: { light: 1.0, medium: 0.6, heavy: 1.0, magic: 1.5, fort: 1.0 } },
   };
 
   // ---------------------------------------------------------------- баланс (черновик)
@@ -73,8 +73,8 @@ const Core = (function () {
       knight:  { name: 'Латник',  plural: 'латников', armor: 'heavy',  desire: 12, speed: 0.8,  wallet: 5,   serve: 2.2, drain: 0.9, penalty: 4 },
       warlock: { name: 'Колдун',  plural: 'колдунов', armor: 'magic',  desire: 16, speed: 0.75, wallet: 8,   serve: 3.0, drain: 1.2, penalty: 6 },
       ghost:   { name: 'Призрак', plural: 'призраков', armor: 'magic', desire: 8,  speed: 1.25, wallet: 5,   serve: 2.0, drain: 1.0, penalty: 4, unslowable: true, ability: 'не замедляется' },
-      golem:   { name: 'Голем',   plural: 'големов',  armor: 'fort',   desire: 32, speed: 0.55, wallet: 14,  serve: 4.5, drain: 1.8, penalty: 10, unslowable: true, ability: 'не замедляется' },
-      boss:    { name: 'Тролль-вожак', plural: 'троллей', armor: 'fort', desire: 80, speed: 0.5, wallet: 40, serve: 5.5, drain: 2.5, penalty: 14, regen: 0.02, ability: 'восстанавливает здоровье' },
+      golem:   { name: 'Голем',   plural: 'големов',  armor: 'fort',   desire: 26, speed: 0.55, wallet: 14,  serve: 4.5, drain: 1.8, penalty: 10, unslowable: true, ability: 'не замедляется' },
+      boss:    { name: 'Тролль-вожак', plural: 'троллей', armor: 'fort', desire: 70, speed: 0.5, wallet: 40, serve: 5.5, drain: 2.5, penalty: 14, regen: 0.006, ability: 'восстанавливает здоровье' },
     },
     waves: {
       interval: 1.2, bossInterval: 6, desireGrowth: 0.35, desireQuad: 0.02, walletGrowth: 0.08,
@@ -357,7 +357,8 @@ const Core = (function () {
       s.incoming = o.ordered.slice();
       s.street = new Street(s.shops, dayBuyers(g.day, s.incoming, 1 - i), BAL.dt, true);
       s.council = { queue: [], serving: null, left: 0, total: 0, final: null, done: false };
-      s.stats = { earned: 0, sat: 0, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: s.street.pending.length };
+      s.stats = { earned: 0, sat: 0, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: s.street.pending.length, spawnT: {}, leakT: {} };
+      for (const b of s.street.pending) s.stats.spawnT[b.type] = (s.stats.spawnT[b.type] || 0) + 1;
     });
     g.sides.forEach(s => { s.ordered = []; });
     g.phase = 'day'; g.dayTime = 0; g.zeroAt = [null, null]; g.fx = [];
@@ -375,7 +376,7 @@ const Core = (function () {
             s.coins += b.wallet; s.earnedTotal += b.wallet; s.stats.earned += b.wallet; s.stats.sat++;
             g.fx.push({ side: i, kind: 'coin', x: b.x, v: b.wallet, t: 0, id: b.id, type: b.type });
           } else {
-            s.stats.comp++; c.queue.push(b);
+            s.stats.comp++; c.queue.push(b); s.stats.leakT[b.type] = (s.stats.leakT[b.type] || 0) + 1;
             g.fx.push({ side: i, kind: 'comp', x: b.x, t: 0, id: b.id });
             if (b.from != null) { // награду за прорвавшегося наёмника получает тот, кто его нанял
               const o = g.sides[b.from]; o.coins += b.wallet; o.earnedTotal += b.wallet; o.stats.rewards += b.wallet;
