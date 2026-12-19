@@ -70,7 +70,7 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 .tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-bottom:8px}
 .tabs button{height:38px;border-radius:9px;background:#ead9b8;font-size:13px;font-weight:500}
 .tabs button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
-.body{height:136px;overflow-y:auto;overscroll-behavior:contain}
+.body{height:150px;overflow-y:auto;overscroll-behavior:contain}
 .hint{color:var(--soft);font-size:14px;margin:4px 0}
 .opts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .opt{background:var(--paper);border:2px solid var(--line);border-radius:12px;padding:6px 7px;text-align:left;min-height:44px;display:flex;flex-direction:column;gap:2px}
@@ -80,6 +80,15 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 .opt small{color:var(--soft);font-size:11.5px;line-height:1.25}
 .opt .c2{display:flex;align-items:center;gap:2px 6px;color:var(--ink);font-weight:500;flex-wrap:wrap}
 .nw{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}
+.ic{flex:none;display:inline-block;vertical-align:middle}
+.ics{display:inline-flex;flex:none}.ics .ic+.ic{margin-left:-12px}
+.opts.o2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.opt.io{flex-direction:row;align-items:center;gap:6px;padding:3px 6px;min-height:0}
+.opts.o2{gap:5px}
+.opt.io .t{font-size:13.5px;line-height:1.2}
+.tx2{display:flex;flex-direction:column;gap:1px;min-width:0}
+.sheet ul.icl{padding-left:0}.sheet ul.icl li{list-style:none;display:flex;gap:8px;align-items:flex-start}
+.sheet ul.icl li br+.ic,.sheet ul.icl li .ic[width="26"]{vertical-align:-8px}
 .opt .c2 .ico{width:12px;height:12px}
 .list{display:flex;flex-direction:column;gap:6px}
 .li{display:flex;align-items:center;gap:8px;background:var(--paper);border:2px solid var(--line);border-radius:12px;padding:7px 8px}
@@ -99,7 +108,7 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 .stat{background:var(--paper);border-radius:10px;padding:7px 9px;font-size:13px;border-left:4px solid var(--me)}
 .stat.r{border-left-color:var(--rival)}
 .stat b{font-size:15px}
-@media (max-height:680px){.body{height:118px}.tabs button{height:34px}.go{height:44px;margin-top:6px}.wave{margin-bottom:5px}footer{padding-top:8px}}
+@media (max-height:680px){.body{height:122px}.tabs button{height:34px}.go{height:44px;margin-top:6px}.wave{margin-bottom:5px}footer{padding-top:8px}}
 </style>
 <footer id="panel"></footer>
 </div>
@@ -139,7 +148,7 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 const C = Core, B = C.BAL;
 if (!CanvasRenderingContext2D.prototype.roundRect) CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h) { this.rect(x, y, w, h); };
 const $ = id => document.getElementById(id);
-const cv = $('cv'), cx = cv.getContext('2d');
+const cv = $('cv'); let cx = cv.getContext('2d');
 const SC = { archer: '#3f8f3a', crossbow: '#2f6f5a', catapult: '#b9472a', stone: '#8a6a44', mage: '#7d4cc0', banner: '#d4a017' };
 const BC = { goblin: '#5a8f24', wolf: '#7d7468', berserk: '#a8582a', shaman: '#3f6b5e', knight: '#8c96a3', warlock: '#5b2c91', ghost: '#bfe3f5', golem: '#7a7062', boss: '#5e7a4a' };
 const SIDEC = ['#2e5aa8', '#b8322a'];
@@ -197,13 +206,15 @@ function poly(pts, fill, stroke, lw) { cx.beginPath(); pts.forEach((p, i) => i ?
 function rr(x, y, w, h, r, fill, stroke, lw) { cx.beginPath(); cx.roundRect(x, y, w, h, r); if (fill) { cx.fillStyle = fill; cx.fill(); } if (stroke) { cx.strokeStyle = stroke; cx.lineWidth = lw || 1; cx.stroke(); } }
 function shade(hex, f) { const n = parseInt(hex.slice(1), 16); let r = n >> 16, gg = (n >> 8) & 255, b = n & 255; const m = v => Math.max(0, Math.min(255, Math.round(f > 0 ? v + (255 - v) * f : v * (1 + f)))); return `rgb(${m(r)},${m(gg)},${m(b)})`; }
 
-function drawShop(R, sh, live) {
+function drawShop(R, sh, live, ico) {
   const { x, y } = cellXY(R, sh.col, sh.side, sh.row), s = R.cs, col = SC[sh.type], r = s * 0.42;
   const oct = (rad, rot) => Array.from({ length: 8 }, (_, i) => [x + rad * Math.cos(i * Math.PI / 4 + rot), y + rad * Math.sin(i * Math.PI / 4 + rot)]);
   if (sh.type === 'banner') { // знамя: древко с полотнищем и мягкий круг ауры
     const st = C.stats(sh.type, sh.up);
-    cx.beginPath(); cx.arc(x, y, st.aura.r * s, 0, Math.PI * 2); cx.fillStyle = '#f0bd2e14'; cx.fill();
-    cx.setLineDash([s * 0.1, s * 0.12]); cx.strokeStyle = '#f0bd2e66'; cx.lineWidth = 1.5; cx.stroke(); cx.setLineDash([]);
+    if (!ico) {
+      cx.beginPath(); cx.arc(x, y, st.aura.r * s, 0, Math.PI * 2); cx.fillStyle = '#f0bd2e14'; cx.fill();
+      cx.setLineDash([s * 0.1, s * 0.12]); cx.strokeStyle = '#f0bd2e66'; cx.lineWidth = 1.5; cx.stroke(); cx.setLineDash([]);
+    }
     poly(oct(r * 0.55, Math.PI / 8).map(p => [p[0] + s * 0.04, p[1] + s * 0.06]), '#00000033');
     poly(oct(r * 0.55, Math.PI / 8), '#c4bcab', '#6a6253', Math.max(1, s * 0.03));
     const wave = Math.sin(performance.now() / 260 + sh.col) * s * 0.04;
@@ -316,7 +327,7 @@ function buyerXY(R, b) { const j = ((b.id * 7) % 3 - 1) * R.cs * 0.2; return { x
 // Враги: смотрят вниз (по ходу движения). ph — фаза шага, привязана к пройденному пути.
 const SIZE = { goblin: 0.15, wolf: 0.15, berserk: 0.18, shaman: 0.17, knight: 0.19, warlock: 0.19, ghost: 0.17, golem: 0.27, boss: 0.31 };
 function ell(x, y, rx, ry, fill, stroke, lw) { cx.beginPath(); cx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); if (fill) { cx.fillStyle = fill; cx.fill(); } if (stroke) { cx.strokeStyle = stroke; cx.lineWidth = lw || 1; cx.stroke(); } }
-function drawBuyer(R, b, now) {
+function drawBuyer(R, b, now, ico) {
   const { x, y } = buyerXY(R, b), s = R.cs, t = b.type, r = s * SIZE[t], c = BC[t], dk = shade(c, -0.45);
   const ph = b.x * 9 + b.id, sw = Math.sin(ph), bob = Math.abs(Math.cos(ph)) * r * 0.08;
   cx.save(); cx.lineCap = 'round'; cx.lineJoin = 'round';
@@ -407,6 +418,11 @@ function drawBuyer(R, b, now) {
   if (b.burnT > 0) for (let i = 0; i < 3; i++) { const fl = (now / 120 + i * 1.7 + b.id) % 1; ell(x + (i - 1) * r * 0.5, Y - r * 0.3 - fl * r, r * 0.16 * (1 - fl), r * 0.24 * (1 - fl), i % 2 ? '#ffb02a' : '#ff5a1a'); }
   if (b.hit) ell(x, Y, r * 1.0, r * 1.0, '#ffffff38');
   cx.restore();
+  if (ico) { // иконка: только значок брони в углу
+    const ac = C.ARMOR[B.buyers[t].armor].color, sx = x + r * 0.55, sy = y + r * 0.45, sh = r * 0.75;
+    poly([[sx, sy], [sx + sh * 0.9, sy], [sx + sh * 0.9, sy + sh * 0.55], [sx + sh * 0.45, sy + sh], [sx, sy + sh * 0.55]], ac, '#1a120c', 1.5);
+    return;
+  }
   // значок брони и полоса здоровья
   const f = Math.max(0, b.left / b.desire), bw = Math.max(r * 2.4, s * 0.45), bh = Math.max(3, s * 0.08), by = y - r * 1.25 - bh - s * 0.04;
   cx.fillStyle = '#2a0f0b'; cx.fillRect(x - bw / 2 - 1, by - 1, bw + 2, bh + 2);
@@ -441,6 +457,22 @@ function drawCouncil(R, side, si) {
   if (cn.final != null && !cn.done) { cx.fillStyle = '#ffd9d2'; T(R, 'Последний бой: ' + Math.ceil(cn.final) + ' с', R.ox + s * 2.5, y0 + s * 2.32); }
   if (cn.done) { cx.fillStyle = '#e9ffd9'; T(R, 'Волна отбита', R.ox + s * 2.5, y0 + s * 2.32); }
 }
+
+// Иконки для меню рисуются тем же кодом, что и поле, в маленький холст, и кэшируются.
+const ICONS = {};
+function icon(kind, type, up) {
+  const key = kind + ':' + type + ':' + (up || '');
+  if (ICONS[key]) return ICONS[key];
+  const N = 96, c = document.createElement('canvas'); c.width = c.height = N;
+  const prev = cx; cx = c.getContext('2d');
+  try {
+    if (kind === 't') { const cs = N / 1.08; drawShop({ cs, ox: N / 2 - 3.5 * cs, top: N / 2 - 0.5 * cs + N * 0.03, oy: 0 }, { type, up: up || false, col: 0, side: 1, row: 1 }, false, true); }
+    else { const cs = N * 0.26 / SIZE[type], d = B.buyers[type].desire;
+      drawBuyer({ cs, ox: N / 2 - 2.5 * cs, top: N / 2 - 0.5 * cs + N * 0.04, oy: 0 }, { type, id: 1, x: 0.5, left: d, desire: d, slow: 1, hit: false, burnT: 0, from: null, state: 'walking' }, 0, true); }
+  } finally { cx = prev; }
+  return ICONS[key] = c.toDataURL();
+}
+const img = (kind, type, up, size) => `<img class="ic" src="${icon(kind, type, up)}" width="${size}" height="${size}" alt="">`;
 
 function draw(now) {
   const dpr = Math.min(devicePixelRatio || 1, 2.5), W = cv.clientWidth, H = cv.clientHeight;
@@ -486,7 +518,7 @@ $('views').addEventListener('click', e => { const b = e.target.closest('button')
 function waveHTML(day, label) {
   const w = C.waveSummary(day);
   return `<div class="wave"><b>${label}${w.fair ? ' · вожаки!' : ''}</b>` + w.groups.map(gr =>
-    `<span><i class="dot" style="background:${C.ARMOR[B.buyers[gr.type].armor].color}"></i>${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small></span>`).join('') + '</div>';
+    `<span class="nw">${img('e', gr.type, '', 26)}${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small></span>`).join('') + '</div>';
 }
 // против какой брони атака сильна и слаба
 function armorTxt(atk) {
@@ -519,19 +551,19 @@ function renderPanel() {
   if (tab === 'street') {
     const shop = sel && C.shopAt(me, sel.col, sel.side, sel.row);
     if (!sel) body = `<p class="hint">Нажмите на клетку своего поля, чтобы поставить башню. Башня бьёт врагов на дороге в пределах своей дальности: чем ближе к дороге, тем дольше она их достаёт.</p><p class="hint">Башен: <b>${me.shops.length}</b> · доход за волну: <b>${B.eco.baseIncome + me.bonus}</b></p>`;
-    else if (!shop) body = `<div class="opts">${C.TYPES.map(t => { const S = B.shops[t]; return `<button class="opt" data-build="${t}" ${me.coins < S.cost ? 'disabled' : ''}>
-      <span class="t">${S.name}</span><small class="c2"><span class="nw">${atkDot(t)}${S.atk ? C.ATTACK[S.atk].name : 'аура'}</span><span class="nw">${ICO.coin}${S.cost}</span></small></button>`; }).join('')}</div>`;
+    else if (!shop) body = `<div class="opts o2">${C.TYPES.map(t => { const S = B.shops[t]; return `<button class="opt io" data-build="${t}" ${me.coins < S.cost ? 'disabled' : ''}>
+      ${img('t', t, false, 34)}<span class="tx2"><span class="t">${S.name}</span><small class="c2"><span class="nw">${atkDot(t)}${S.atk ? C.ATTACK[S.atk].name : 'аура'}</span><span class="nw">${ICO.coin}${S.cost}</span></small></span></button>`; }).join('')}</div>`;
     else {
       const S = B.shops[shop.type], r = C.refund(g, shop);
-      body = `<div class="li"><div class="tx"><b>${atkDot(shop.type)}${S.name}${shop.up ? ' · ' + S.ups[shop.up].name : ''}</b><small>${shopLine(shop.type, shop.up)}</small><small>${S.atk ? armorTxt(S.atk) : S.role}</small></div>
+      body = `<div class="li" style="padding:4px 6px">${img('t', shop.type, shop.up, 36)}<div class="tx"><b>${S.name}${shop.up ? ' · ' + S.ups[shop.up].name : ''}</b><small>${shopLine(shop.type, shop.up)}${S.atk ? ' · ' + armorTxt(S.atk) : ''}</small></div>
         <button class="btn sm alt" data-sell="${shop.id}">Продать +${r}</button></div>
-      ${shop.up ? '' : `<div class="opts" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-top:6px">${['a', 'b'].map(br => { const u = S.ups[br]; return `<button class="opt" data-up="${shop.id}" data-br="${br}" ${me.coins < u.cost ? 'disabled' : ''}>
-        <span class="t"><i class="dot" style="background:${br === 'a' ? '#f0bd2e' : '#5ad1ff'}"></i>${u.name}</span><small class="c2"><span class="nw">${ICO.coin}${u.cost}</span><span>${u.what}</span></small></button>`; }).join('')}</div>`}`;
+      ${shop.up ? '' : `<div class="opts o2" style="margin-top:6px">${['a', 'b'].map(br => { const u = S.ups[br]; return `<button class="opt io" data-up="${shop.id}" data-br="${br}" ${me.coins < u.cost ? 'disabled' : ''}>
+        ${img('t', shop.type, br, 34)}<span class="tx2"><span class="t">${u.name}</span><small class="c2"><span class="nw">${ICO.coin}${u.cost}</span><span>${u.what}</span></small></span></button>`; }).join('')}</div>`}`;
     }
   } else if (tab === 'intr') {
     const counts = {}; me.ordered.forEach(id => counts[id] = (counts[id] || 0) + 1);
-    body = `<p class="hint" style="margin-top:0">Наёмники придут на поле соперника вместе с его волной. Каждый найм навсегда добавляет вам золота за волну. Прорвутся — награду за них получите вы.</p><div class="list">` +
-      B.intrigues.map(I => `<div class="li"><div class="tx"><b>${I.name}${counts[I.id] ? ` · нанято ×${counts[I.id]}` : ''}</b><small>${I.what} · +${I.bonus} к доходу</small></div>
+    body = `<p class="hint" style="margin:0 0 6px;font-size:13px">Придут к сопернику с его волной. Каждый найм навсегда добавляет вам доход.</p><div class="list">` +
+      B.intrigues.map(I => `<div class="li"><span class="ics">${I.groups.map(([t]) => img('e', t, '', 32)).join('')}</span><div class="tx"><b>${I.name}${counts[I.id] ? ` · нанято ×${counts[I.id]}` : ''}</b><small>${I.what} · +${I.bonus} к доходу</small></div>
       <button class="btn sm" data-intr="${I.id}" ${me.influence < I.cost ? 'disabled' : ''}>${ICO.infl}${I.cost}</button></div>`).join('') + '</div>';
   } else if (tab === 'council') {
     body = `<p class="hint" style="margin-top:0">Прорвавшиеся враги бьются с Королём по одному, остальные пока бьют по стенам. Здоровье Короля на нуле — поражение.</p><div class="list">` +
@@ -790,8 +822,8 @@ function showIntro() {
   const cell = v => `<td style="text-align:center;font-weight:700;color:${v >= 1.3 ? '#2f7a2a' : v <= 0.7 ? '#b3261e' : 'var(--soft)'}">${Math.round(v * 100)}%</td>`;
   const matrix = `<div class="scroll"><table class="mx"><thead><tr><th></th>${arm.map(k => `<th><i class="dot" style="background:${C.ARMOR[k].color}"></i>${C.ARMOR[k].name}</th>`).join('')}</tr></thead>
     <tbody>${atk.map(k => `<tr><th><i class="dot" style="background:${C.ATTACK[k].color}"></i>${C.ATTACK[k].name}</th>${arm.map(a => cell(C.ATTACK[k].vs[a])).join('')}</tr>`).join('')}</tbody></table></div>`;
-  const towers = C.TYPES.map(t => { const S = B.shops[t]; return `<li><b>${S.name}</b> (${S.atk ? C.ATTACK[S.atk].name.toLowerCase() : 'поддержка'}, ${S.cost} золота) — ${S.role}. Улучшения: «${S.ups.a.name}» — ${S.ups.a.what}; «${S.ups.b.name}» — ${S.ups.b.what}.</li>`; }).join('');
-  const foes = Object.entries(B.buyers).map(([k, U]) => `<li><i class="dot" style="background:${C.ARMOR[U.armor].color}"></i><b>${U.name}</b> — ${C.ARMOR[U.armor].name.toLowerCase()} броня${U.ability ? ', ' + U.ability : ''}.</li>`).join('');
+  const towers = C.TYPES.map(t => { const S = B.shops[t]; return `<li>${img('t', t, false, 44)}<span><b>${S.name}</b> (${S.atk ? C.ATTACK[S.atk].name.toLowerCase() : 'поддержка'}, ${S.cost} золота) — ${S.role}.<br>${img('t', t, 'a', 26)} «${S.ups.a.name}» — ${S.ups.a.what}<br>${img('t', t, 'b', 26)} «${S.ups.b.name}» — ${S.ups.b.what}</span></li>`; }).join('');
+  const foes = Object.entries(B.buyers).map(([k, U]) => `<li>${img('e', k, '', 40)}<span><b>${U.name}</b> — ${C.ARMOR[U.armor].name.toLowerCase()} броня${U.ability ? ', ' + U.ability : ''}.</span></li>`).join('');
   openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 10 волн.</p>
   <ul><li><b>Подготовка.</b> Видно, какие враги идут. Ставьте башни у дороги: каждая бьёт врагов в пределах дальности. За каждого убитого — золото.</li>
   <li><b>Атака и броня.</b> У каждой башни свой тип атаки, у каждого врага — своя броня. Цветной значок рядом с полосой здоровья врага — его броня. Подбирайте башни под волну.</li>
@@ -800,8 +832,8 @@ function showIntro() {
   <li><b>Наёмники.</b> За кристаллы отправляйте врагов на поле соперника. Каждый найм навсегда увеличивает ваш доход.</li>
   <li><b>Победа.</b> Король соперника пал, или после 10 волн ваш Король здоровее.</li></ul>
   <h3 class="h3">Урон атаки по броне</h3>${matrix}
-  <h3 class="h3">Башни</h3><ul class="sm">${towers}</ul>
-  <h3 class="h3">Враги</h3><ul class="sm">${foes}</ul>
+  <h3 class="h3">Башни</h3><ul class="sm icl">${towers}</ul>
+  <h3 class="h3">Враги</h3><ul class="sm icl">${foes}</ul>
   <button class="btn go" data-a="close">Продолжить</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню</button><p class="proto">Прототип: черновые цифры баланса.</p>`);
 }
 function showEvening() {
