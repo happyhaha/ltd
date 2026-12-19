@@ -1,59 +1,94 @@
-// Застава — ядро игры 1×1 в духе lane TD (без графики). Работает в браузере и в Node.
+// Застава — ядро игры 1×1 в духе lane tower defense (без графики). Работает в браузере и в Node.
+// Внутренние имена исторические: shops = башни, buyers = враги, desire = здоровье, wallet = награда,
+// council/trust = Король и его здоровье, intrigues = наёмники, influence = кристаллы, conn = шахты.
 const Core = (function () {
   'use strict';
-  const TYPES = ['archer', 'cannon', 'mage'];
   const EPS = 1e-9;
-  const INF = 1e9; // у башен нет запаса: стреляют сколько угодно
+
+  // ---------------------------------------------------------------- типы атаки и брони
+  // Каждая атака бьёт ×1.5 «свою» броню и ×0.6 одну «чужую». Получается цикл, где нет лучшей атаки.
+  const ARMOR = {
+    light:  { name: 'Лёгкая',      color: '#5fa83a' },
+    medium: { name: 'Средняя',     color: '#d07a2a' },
+    heavy:  { name: 'Тяжёлая',     color: '#8c96a3' },
+    magic:  { name: 'Магическая',  color: '#8a5cd6' },
+    fort:   { name: 'Укреплённая', color: '#6b6158' },
+  };
+  const ATTACK = {
+    pierce: { name: 'Колющий', color: '#4caf50', vs: { light: 1.5, medium: 1.0, heavy: 0.6, magic: 1.0, fort: 0.7 } },
+    impact: { name: 'Дробящий', color: '#d9822b', vs: { light: 1.0, medium: 1.5, heavy: 1.0, magic: 0.6, fort: 0.9 } },
+    siege:  { name: 'Осадный', color: '#d0452e', vs: { light: 0.6, medium: 1.0, heavy: 1.5, magic: 1.0, fort: 1.3 } },
+    magic:  { name: 'Магия',   color: '#8a5cd6', vs: { light: 1.0, medium: 0.6, heavy: 1.0, magic: 1.5, fort: 0.9 } },
+  };
 
   // ---------------------------------------------------------------- баланс (черновик)
-  // rate = урон в секунду, range = дальность в клетках.
+  // rate = урон в секунду, range = дальность в клетках. У каждой башни два улучшения на выбор (a и b).
   const BAL = {
     street: { length: 10, rows: 2, road: 1 },
     dt: 0.05,
-    mult: { fast: 1.5, normal: 1.0, slightly_slower: 0.75, slow: 0.5 },
     shops: {
-      archer: { name: 'Лучники', what: 'дешёвая, быстрая, бьёт недалеко', cost: 30, up: 25, base: { rate: 1.6, range: 2.1, stock: INF }, upg: { rate: 2.4, range: 2.3, stock: INF } },
-      cannon: { name: 'Пушка',   what: 'бьёт далеко и задевает соседних врагов', cost: 40, up: 35, base: { rate: 1.5, range: 3.0, stock: INF }, upg: { rate: 2.2, range: 3.6, stock: INF },
-                splash: { r: 0.8, k: 0.35 } },
-      mage:   { name: 'Маг',     what: 'сильный урон, замедляет цель', cost: 70, up: 55, base: { rate: 2.8, range: 2.4, stock: INF }, upg: { rate: 4.0, range: 2.7, stock: INF },
-                slow: 0.75 },
+      archer: { name: 'Лучники', atk: 'pierce', cost: 30, role: 'дёшево и быстро',
+        base: { rate: 1.6, range: 2.2 },
+        ups: { a: { name: 'Меткие стрелки', cost: 30, rate: 3.0, range: 2.7, what: 'больше урона и дальности' },
+               b: { name: 'Залп', cost: 35, rate: 1.9, range: 2.3, targets: 2, what: 'стреляют сразу по 2 врагам' } } },
+      crossbow: { name: 'Арбалетчики', atk: 'pierce', cost: 45, role: 'бьют очень далеко',
+        base: { rate: 2.4, range: 3.6 },
+        ups: { a: { name: 'Бронебойные болты', cost: 40, rate: 3.0, range: 3.6, pierceArmor: true, what: 'броня врага не снижает урон' },
+               b: { name: 'Дозорная вышка', cost: 40, rate: 3.4, range: 4.4, what: 'ещё дальше и сильнее' } } },
+      catapult: { name: 'Катапульта', atk: 'siege', cost: 50, role: 'задевает соседних врагов',
+        base: { rate: 1.7, range: 3.0, splash: { r: 0.8, k: 0.4 } },
+        ups: { a: { name: 'Огненные снаряды', cost: 45, rate: 1.9, range: 3.0, splash: { r: 0.8, k: 0.4 }, burn: { dps: 1.2, t: 3 }, what: 'поджигает: урон ещё 3 с' },
+               b: { name: 'Тяжёлые ядра', cost: 45, rate: 2.5, range: 3.2, splash: { r: 1.0, k: 0.5 }, what: 'сильнее, взрыв шире' } } },
+      stone: { name: 'Молот', atk: 'impact', cost: 40, role: 'сильный удар вблизи',
+        base: { rate: 2.6, range: 1.8 },
+        ups: { a: { name: 'Землетрясение', cost: 35, rate: 2.1, range: 2.0, aoe: true, what: 'бьёт всех врагов в зоне' },
+               b: { name: 'Оглушающий молот', cost: 35, rate: 3.2, range: 1.9, slow: 0.6, what: 'сильно замедляет цель' } } },
+      mage: { name: 'Маг', atk: 'magic', cost: 55, role: 'замедляет цель',
+        base: { rate: 2.8, range: 2.4, slow: 0.8 },
+        ups: { a: { name: 'Ледяной маг', cost: 50, rate: 3.4, range: 2.6, slow: 0.55, what: 'сильное замедление' },
+               b: { name: 'Цепная молния', cost: 50, rate: 3.0, range: 2.6, slow: 0.8, chain: { n: 3, r: 1.4, k: 0.75 }, what: 'молния бьёт ещё 2 соседних врагов' } } },
+      banner: { name: 'Знамя', atk: null, cost: 40, role: 'усиливает соседние башни',
+        base: { rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, range: 0 } },
+        ups: { a: { name: 'Знамя ярости', cost: 40, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.55, range: 0 }, what: '+55% урона соседям' },
+               b: { name: 'Знамя дозора', cost: 35, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, range: 0.6 }, what: '+30% урона и +0.6 дальности соседям' } } },
     },
-    // desire = здоровье, wallet = награда за убийство, serve = сколько Король бьётся с прорвавшимся,
-    // drain = урон Королю в секунду, пока враг ждёт, penalty = урон, если враг остался к концу волны
+    // desire = здоровье, wallet = награда; serve/drain/penalty — бой с Королём (см. tick)
     buyers: {
-      goblin:  { name: 'Гоблин',  plural: 'гоблинов', armor: 'лёгкая броня',     desire: 6,  speed: 1.0,  wallet: 2.5, serve: 1.6, drain: 0.8, penalty: 3,
-                 prefs: { archer: 'fast', cannon: 'slightly_slower', mage: 'slow' } },
-      knight:  { name: 'Латник',  plural: 'латников', armor: 'тяжёлая броня',    desire: 10, speed: 0.9,  wallet: 4.5, serve: 2.0, drain: 0.8, penalty: 4,
-                 prefs: { cannon: 'fast', archer: 'normal', mage: 'slightly_slower' } },
-      warlock: { name: 'Колдун',  plural: 'колдунов', armor: 'магическая защита', desire: 18, speed: 0.75, wallet: 9, serve: 3.0, drain: 1.2, penalty: 6,
-                 prefs: { mage: 'fast', cannon: 'normal', archer: 'slow' } },
-      boss:    { name: 'Тролль-вожак', plural: 'троллей', armor: 'без слабостей', desire: 80, speed: 0.5, wallet: 45, serve: 5.5, drain: 2.5, penalty: 14,
-                 prefs: { archer: 'normal', cannon: 'normal', mage: 'normal' } },
+      goblin:  { name: 'Гоблин',  plural: 'гоблинов', armor: 'light',  desire: 6,  speed: 1.05, wallet: 2.5, serve: 1.6, drain: 0.8, penalty: 3 },
+      wolf:    { name: 'Волк',    plural: 'волков',   armor: 'light',  desire: 5,  speed: 1.6,  wallet: 2.5, serve: 1.4, drain: 0.8, penalty: 3, ability: 'очень быстрый' },
+      berserk: { name: 'Берсерк', plural: 'берсерков', armor: 'medium', desire: 9, speed: 0.95, wallet: 4.5, serve: 2.0, drain: 0.9, penalty: 4, rage: 1.6, ability: 'раненый бежит быстрее' },
+      shaman:  { name: 'Шаман',   plural: 'шаманов',  armor: 'medium', desire: 9,  speed: 0.85, wallet: 5,   serve: 2.0, drain: 0.8, penalty: 4, heal: { r: 1.2, hps: 1.0 }, ability: 'лечит соседей' },
+      knight:  { name: 'Латник',  plural: 'латников', armor: 'heavy',  desire: 12, speed: 0.8,  wallet: 5,   serve: 2.2, drain: 0.9, penalty: 4 },
+      warlock: { name: 'Колдун',  plural: 'колдунов', armor: 'magic',  desire: 16, speed: 0.75, wallet: 8,   serve: 3.0, drain: 1.2, penalty: 6 },
+      ghost:   { name: 'Призрак', plural: 'призраков', armor: 'magic', desire: 8,  speed: 1.25, wallet: 5,   serve: 2.0, drain: 1.0, penalty: 4, unslowable: true, ability: 'не замедляется' },
+      golem:   { name: 'Голем',   plural: 'големов',  armor: 'fort',   desire: 32, speed: 0.55, wallet: 14,  serve: 4.5, drain: 1.8, penalty: 10, unslowable: true, ability: 'не замедляется' },
+      boss:    { name: 'Тролль-вожак', plural: 'троллей', armor: 'fort', desire: 80, speed: 0.5, wallet: 40, serve: 5.5, drain: 2.5, penalty: 14, regen: 0.02, ability: 'восстанавливает здоровье' },
     },
     waves: {
-      interval: 1.2, fairInterval: 6, desireGrowth: 0.38, walletGrowth: 0.12,
+      interval: 1.2, bossInterval: 6, desireGrowth: 0.35, walletGrowth: 0.12,
       days: [
         { groups: [['goblin', 8]] },
-        { groups: [['knight', 7]] },
-        { groups: [['goblin', 10], ['knight', 4]] },
-        { groups: [['warlock', 4]] },
-        { groups: [['boss', 1]], fair: true },
-        { groups: [['goblin', 20]] },
-        { groups: [['knight', 9], ['warlock', 4]] },
-        { groups: [['warlock', 9]] },
-        { groups: [['goblin', 24], ['knight', 6]] },
-        { groups: [['boss', 2]], fair: true },
+        { groups: [['berserk', 5]] },
+        { groups: [['goblin', 8], ['wolf', 4]] },
+        { groups: [['knight', 6]] },
+        { groups: [['warlock', 3], ['shaman', 2]] },
+        { groups: [['boss', 1], ['goblin', 6]], fair: true },
+        { groups: [['wolf', 8], ['ghost', 4]] },
+        { groups: [['knight', 5], ['berserk', 4], ['shaman', 3]] },
+        { groups: [['golem', 3], ['warlock', 5]] },
+        { groups: [['boss', 2], ['ghost', 4], ['knight', 4]], fair: true },
       ],
     },
-    // coins = золото, influence = кристаллы, conn = шахты
-    eco: { startCoins: 120, baseIncome: 20, startInfluence: 2, influencePerDay: 2, morningTime: 60,
+    eco: { startCoins: 130, baseIncome: 20, startInfluence: 2, influencePerDay: 2, morningTime: 60,
            connCost: n => 30 + 20 * n },
     intrigues: [
-      { id: 'pack',    name: 'Стая гоблинов',  cost: 2, bonus: 3,  groups: [['goblin', 4]], what: '4 гоблина' },
-      { id: 'squad',   name: 'Отряд латников', cost: 3, bonus: 4,  groups: [['knight', 3]], what: '3 латника' },
-      { id: 'elder',   name: 'Старый колдун',  cost: 4, bonus: 5,  groups: [['warlock', 1]], mul: 2, what: '1 колдун, вдвое крепче обычного' },
-      { id: 'horde',   name: 'Орда',           cost: 6, bonus: 8,  groups: [['goblin', 10]], what: '10 гоблинов' },
-      { id: 'troll',   name: 'Тролль',         cost: 8, bonus: 10, groups: [['boss', 1]], mul: 0.75, what: '1 тролль, очень крепкий' },
+      { id: 'pack',   name: 'Стая волков',      cost: 2, bonus: 3,  groups: [['wolf', 3]], what: '3 волка' },
+      { id: 'squad',  name: 'Отряд латников',   cost: 3, bonus: 4,  groups: [['knight', 3]], what: '3 латника' },
+      { id: 'shaman', name: 'Шаман с охраной',  cost: 4, bonus: 5,  groups: [['shaman', 1], ['berserk', 3]], what: 'шаман и 3 берсерка' },
+      { id: 'ghosts', name: 'Призраки',         cost: 4, bonus: 5,  groups: [['ghost', 3]], what: '3 призрака' },
+      { id: 'horde',  name: 'Орда',             cost: 6, bonus: 8,  groups: [['goblin', 10]], what: '10 гоблинов' },
+      { id: 'golem',  name: 'Голем',            cost: 7, bonus: 9,  groups: [['golem', 1]], mul: 1.3, what: 'голем, очень крепкий' },
+      { id: 'troll',  name: 'Тролль',           cost: 9, bonus: 11, groups: [['boss', 1]], mul: 0.75, what: 'тролль-вожак' },
     ],
     council: {
       trust: 100, finalTime: 10,
@@ -64,6 +99,7 @@ const Core = (function () {
       },
     },
   };
+  const TYPES = Object.keys(BAL.shops);
   const INTR = Object.fromEntries(BAL.intrigues.map(i => [i.id, i]));
   const DAYS = BAL.waves.days.length;
 
@@ -73,9 +109,15 @@ const Core = (function () {
     t = Math.imul(t ^ (t >>> 15), 1 | t); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
-  const stats = (type, up) => up ? BAL.shops[type].upg : BAL.shops[type].base;
+  // Характеристики башни с учётом выбранного улучшения (up: false | 'a' | 'b')
+  function stats(type, up) {
+    const S = BAL.shops[type];
+    return up && S.ups[up] ? Object.assign({ atk: S.atk }, S.ups[up]) : Object.assign({ atk: S.atk }, S.base);
+  }
   const cellPos = (col, row) => ({ x: col + 0.5, d: BAL.street.road / 2 + row - 0.5 });
-  const mult = (bt, st) => BAL.mult[BAL.buyers[bt].prefs[st]];
+  // множитель урона атаки по броне врага
+  const vsArmor = (atk, bt) => ATTACK[atk].vs[BAL.buyers[bt].armor];
+  const mult = (bt, shopType) => BAL.shops[shopType].atk ? vsArmor(BAL.shops[shopType].atk, bt) : 0;
   function allCells() {
     const r = [];
     for (let c = 0; c < BAL.street.length; c++) for (const s of [-1, 1]) for (let w = 1; w <= BAL.street.rows; w++) r.push({ col: c, side: s, row: w });
@@ -96,22 +138,26 @@ const Core = (function () {
   }
   function makeBuyers(groups, day, interval, offset, from) {
     const ds = dayScale(day), ws = walletScale(day);
-    return interleave(groups).map((g, i) => {
+    let t = offset;
+    return interleave(groups).map(g => {
       const B = BAL.buyers[g.type], m = g.mul || 1;
-      return { type: g.type, spawn: offset + i * interval, speed: B.speed, desire: B.desire * ds * m, wallet: B.wallet * ws * m, from, intr: g.intr || null };
+      const b = { type: g.type, spawn: t, speed: B.speed, desire: B.desire * ds * m, wallet: B.wallet * ws * m, from, intr: g.intr || null };
+      if (B.heal) b.heal = B.heal.hps * ds;
+      t += g.type === 'boss' ? BAL.waves.bossInterval : interval;
+      return b;
     });
   }
-  // Покупатели дня: обычная волна + подосланные соперником (from = индекс заказчика)
+  // Враги волны: обычная волна + наёмники соперника (from = индекс заказчика)
   function dayBuyers(day, incoming, from, margin) {
     const w = BAL.waves.days[day - 1];
-    let list = makeBuyers(w.groups.map(([type, count]) => ({ type, count })), day, w.fair ? BAL.waves.fairInterval : BAL.waves.interval, 0, null);
+    let list = makeBuyers(w.groups.map(([type, count]) => ({ type, count })), day, BAL.waves.interval, 0, null);
     if (incoming && incoming.length) {
       const gs = [];
       for (const id of incoming) for (const [type, count] of INTR[id].groups) gs.push({ type, count, mul: INTR[id].mul || 1, intr: id });
       list = list.concat(makeBuyers(gs, day, BAL.waves.interval, 0.6, from));
     }
     list.sort((a, b) => a.spawn - b.spawn);
-    list.forEach((b, i) => { b.id = i; if (margin) { b.desire *= margin; } });
+    list.forEach((b, i) => { b.id = i; if (margin) b.desire *= margin; });
     return list;
   }
   function waveSummary(day) {
@@ -119,66 +165,81 @@ const Core = (function () {
     return { fair: !!w.fair, groups: w.groups.map(([t, n]) => ({ type: t, count: n, desire: BAL.buyers[t].desire * dayScale(day) })) };
   }
 
-  // ---------------------------------------------------------------- симуляция улицы (раздел 5 правил)
+  // ---------------------------------------------------------------- симуляция поля
+  // Башня бьёт врага, который ближе всех к выходу и в зоне её дальности, и держит его,
+  // пока он не погибнет или не выйдет из зоны. Урон = rate × множитель атаки по броне × бонус знамён.
   class Street {
     constructor(shops, buyers, dt, live) {
       this.dt = dt; this.L = BAL.street.length; this.t = 0; this.live = live;
       this.shops = shops.map(sh => {
         const st = stats(sh.type, sh.up), p = cellPos(sh.col, sh.row);
-        let xin = 1, xout = -1;
-        if (st.range > p.d) { const h = Math.sqrt(st.range * st.range - p.d * p.d); xin = p.x - h; xout = p.x + h; }
-        return { ref: sh, type: sh.type, rate: st.rate, xin, xout, stock: sh.stock, target: null, sold: 0 };
+        return { ref: sh, type: sh.type, st, x: p.x, lat: sh.side * p.d, d: p.d, rate: st.rate, range: st.range, dmgMul: 1, target: null, targets: [], dealt: 0, xin: 1, xout: -1 };
       });
+      for (const a of this.shops) if (a.st.aura) for (const o of this.shops) {
+        if (o === a || o.st.aura) continue;
+        if (Math.hypot(a.x - o.x, a.lat - o.lat) <= a.st.aura.r + EPS) { o.dmgMul += a.st.aura.dmg; o.range += a.st.aura.range; }
+      }
+      for (const s of this.shops) if (s.rate > 0 && s.range > s.d) { const h = Math.sqrt(s.range * s.range - s.d * s.d); s.xin = s.x - h; s.xout = s.x + h; }
       this.pending = buyers.slice().sort((a, b) => a.spawn - b.spawn || a.id - b.id);
       this.pi = 0; this.active = []; this.income = 0; this.unmet = 0; this.comp = 0; this.sat = 0;
     }
     finished() { return this.pi >= this.pending.length && this.active.length === 0; }
+    hitMul(s, b) { const m = vsArmor(s.st.atk, b.type); return s.st.pierceArmor ? Math.max(1, m) : m; }
+    hurt(s, b, dmg) { if (b.left <= EPS) return; b.left -= dmg; b.hit = true; s.dealt += dmg; }
     step() {
-      const dt = this.dt, ev = [];
+      const dt = this.dt, ev = [], act = this.active;
       while (this.pi < this.pending.length && this.pending[this.pi].spawn <= this.t + EPS) {
         const b = this.pending[this.pi++];
-        b.x = b.speed * (this.t - b.spawn); b.left = b.desire; b.state = 'walking'; this.active.push(b);
+        b.x = b.speed * (this.t - b.spawn); b.left = b.desire; b.state = 'walking'; b.burnT = 0; b.burnDps = 0; act.push(b);
       }
-      const groups = new Map();
+      for (const b of act) { b.slow = 1; b.hit = false; }
       for (const s of this.shops) {
-        if (s.stock <= EPS) { s.target = null; continue; }
-        let tg = s.target;
-        if (tg && !(tg.state === 'walking' && tg.left > EPS && tg.x >= s.xin && tg.x <= s.xout)) tg = null;
-        if (!tg) {
-          for (const b of this.active) if (b.x >= s.xin && b.x <= s.xout && b.left > EPS && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
+        s.targets = [];
+        if (s.rate <= 0) continue;
+        const inR = b => b.left > EPS && b.x >= s.xin && b.x <= s.xout;
+        const st = s.st, dmg0 = s.rate * s.dmgMul * dt;
+        if (st.aoe) { // бьёт всех в зоне
+          for (const b of act) if (inR(b)) { this.hurt(s, b, dmg0 * this.hitMul(s, b)); s.targets.push(b); }
+          continue;
         }
-        s.target = tg;
-        if (tg) { if (!groups.has(tg)) groups.set(tg, []); groups.get(tg).push(s); }
-      }
-      for (const b of this.active) b.slowed = false;
-      for (const s of this.shops) s.splashAt = null;
-      for (const [b, shops] of groups) {
-        for (const s of shops) {
-          const S = BAL.shops[s.type];
-          if (S.slow) b.slowed = true;
-          if (S.splash) { // пушка задевает соседних врагов
-            s.splashAt = b.x;
-            for (const o of this.active) if (o !== b && o.left > EPS && Math.abs(o.x - b.x) <= S.splash.r)
-              o.left = Math.max(0, o.left - s.rate * mult(o.type, s.type) * S.splash.k * dt);
+        const n = st.targets || 1;
+        if (n === 1) {
+          let tg = s.target;
+          if (tg && !(tg.state === 'walking' && inR(tg))) tg = null;
+          if (!tg) for (const b of act) if (inR(b) && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
+          s.target = tg; if (tg) s.targets.push(tg);
+        } else {
+          s.targets = act.filter(inR).sort((a, b) => b.x - a.x || a.id - b.id).slice(0, n);
+          s.target = s.targets[0] || null;
+        }
+        for (const tg of s.targets.slice()) {
+          this.hurt(s, tg, dmg0 * this.hitMul(s, tg));
+          if (st.slow) tg.slow = Math.min(tg.slow, st.slow);
+          if (st.burn) { tg.burnT = st.burn.t; tg.burnDps = Math.max(tg.burnDps, st.burn.dps * s.dmgMul); }
+          if (st.splash) for (const o of act) if (o !== tg && o.left > EPS && Math.abs(o.x - tg.x) <= st.splash.r) this.hurt(s, o, dmg0 * st.splash.k * this.hitMul(s, o));
+          if (st.chain) {
+            const near = act.filter(o => o !== tg && o.left > EPS && Math.abs(o.x - tg.x) <= st.chain.r).sort((a, b) => Math.abs(a.x - tg.x) - Math.abs(b.x - tg.x) || a.id - b.id).slice(0, st.chain.n - 1);
+            for (const o of near) { this.hurt(s, o, dmg0 * st.chain.k * this.hitMul(s, o)); s.targets.push(o); }
           }
         }
-        const contrib = shops.map(s => Math.min(s.rate * mult(b.type, s.type) * dt, s.stock));
-        const total = contrib.reduce((a, c) => a + c, 0);
-        if (total <= 0) continue;
-        const k = total > b.left ? b.left / total : 1;
-        shops.forEach((s, i) => { const g = contrib[i] * k; s.stock -= g; s.sold += g; });
-        b.left = k < 1 ? 0 : b.left - total;
-        if (b.left <= EPS) b.left = 0;
+      }
+      for (const b of act) if (b.burnT > 0 && b.left > EPS) { b.left -= b.burnDps * vsArmor('siege', b.type) * dt; b.burnT -= dt; }
+      for (const b of act) { // способности врагов
+        if (b.left <= EPS) continue;
+        const B = BAL.buyers[b.type];
+        if (B.regen) b.left = Math.min(b.desire, b.left + B.regen * b.desire * dt);
+        if (b.heal) for (const o of act) if (o !== b && o.left > EPS && Math.abs(o.x - b.x) <= B.heal.r) o.left = Math.min(o.desire, o.left + b.heal * dt);
       }
       const still = [];
-      for (const b of this.active) {
-        if (b.left <= 0) { b.state = 'satisfied'; this.income += b.wallet; this.sat++; ev.push({ k: 'sat', b }); continue; }
-        b.x += b.speed * (b.slowed ? BAL.shops.mage.slow : 1) * dt;
+      for (const b of act) {
+        if (b.left <= EPS) { b.left = 0; b.state = 'satisfied'; this.income += b.wallet; this.sat++; ev.push({ k: 'sat', b }); continue; }
+        const B = BAL.buyers[b.type];
+        const sp = b.speed * (B.unslowable ? 1 : b.slow) * (B.rage && b.left < b.desire * 0.5 ? B.rage : 1);
+        b.x += sp * dt;
         if (b.x >= this.L - EPS) { b.state = 'complainer'; this.comp++; this.unmet += b.left; ev.push({ k: 'comp', b }); continue; }
         still.push(b);
       }
       this.active = still;
-      for (const s of this.shops) { if (s.stock <= EPS) s.stock = 0; if (this.live) s.ref.stock = s.stock; }
       this.t += dt;
       return ev;
     }
@@ -195,9 +256,12 @@ const Core = (function () {
     };
   }
   function newGame(seed) {
-    return { day: 1, phase: 'morning', rs: (seed >>> 0) || 12345, morningLeft: BAL.eco.morningTime, dayTime: 0,
+    const g = { day: 1, phase: 'morning', rs: (seed >>> 0) || 12345, morningLeft: BAL.eco.morningTime, dayTime: 0,
              sides: [newSide('Вы', false), newSide('Бот', true)], zeroAt: [null, null], over: null, fx: [] };
+    snapMorning(g); return g;
   }
+  // Что видно о сопернике в начале подготовки: его кристаллы и башни после прошлой волны
+  function snapMorning(g) { g.snap = g.sides.map(s => ({ influence: s.influence, shops: s.shops.map(x => Object.assign({}, x)) })); }
   const shopAt = (s, col, side, row) => s.shops.find(x => x.col === col && x.side === side && x.row === row);
   const ok = (msg) => ({ ok: true, msg }), no = (msg) => ({ ok: false, msg });
   const refund = (g, sh) => sh.builtDay === g.day ? sh.invested : Math.floor(sh.invested / 2);
@@ -207,19 +271,20 @@ const Core = (function () {
     const s = g.sides[si];
     switch (a.kind) {
       case 'build': {
-        const S = BAL.shops[a.type];
+        const S = BAL.shops[a.type]; if (!S) return no('Нет такой башни');
         if (a.row < 1 || a.row > BAL.street.rows || a.col < 0 || a.col >= BAL.street.length) return no('Нет такой клетки');
         if (shopAt(s, a.col, a.side, a.row)) return no('Клетка занята');
         if (s.coins < S.cost) return no('Не хватает золота');
         s.coins -= S.cost;
-        const sh = { id: s.nextId++, type: a.type, up: false, col: a.col, side: a.side, row: a.row, builtDay: g.day, invested: S.cost, stock: S.base.stock };
+        const sh = { id: s.nextId++, type: a.type, up: false, col: a.col, side: a.side, row: a.row, builtDay: g.day, invested: S.cost };
         s.shops.push(sh); return ok(sh);
       }
       case 'upgrade': {
         const sh = s.shops.find(x => x.id === a.id); if (!sh) return no('Нет башни');
         if (sh.up) return no('Башню можно улучшить только один раз');
-        const c = BAL.shops[sh.type].up; if (s.coins < c) return no('Не хватает золота');
-        s.coins -= c; sh.up = true; sh.invested += c; sh.stock = BAL.shops[sh.type].upg.stock; return ok(sh);
+        const U = BAL.shops[sh.type].ups[a.branch]; if (!U) return no('Выберите улучшение');
+        if (s.coins < U.cost) return no('Не хватает золота');
+        s.coins -= U.cost; sh.up = a.branch; sh.invested += U.cost; return ok(sh);
       }
       case 'sell': {
         const i = s.shops.findIndex(x => x.id === a.id); if (i < 0) return no('Нет башни');
@@ -268,11 +333,11 @@ const Core = (function () {
           const b = e.b;
           if (e.k === 'sat') {
             s.coins += b.wallet; s.earnedTotal += b.wallet; s.stats.earned += b.wallet; s.stats.sat++;
-            g.fx.push({ side: i, kind: 'coin', x: b.x, v: b.wallet, t: 0, id: b.id });
+            g.fx.push({ side: i, kind: 'coin', x: b.x, v: b.wallet, t: 0, id: b.id, type: b.type });
           } else {
             s.stats.comp++; c.queue.push(b);
             g.fx.push({ side: i, kind: 'comp', x: b.x, t: 0, id: b.id });
-            if (b.from != null) { // награду за подосланного жалобщика получает заказчик
+            if (b.from != null) { // награду за прорвавшегося наёмника получает тот, кто его нанял
               const o = g.sides[b.from]; o.coins += b.wallet; o.earnedTotal += b.wallet; o.stats.rewards += b.wallet;
             }
           }
@@ -318,7 +383,6 @@ const Core = (function () {
       s.coins += inc; s.earnedTotal += inc; s.influence += infl;
       const regen = Math.min(BAL.council.upgrades.heralds.values[s.upg.heralds], s.trustMax - s.trust);
       s.trust += Math.max(0, regen);
-      for (const sh of s.shops) sh.stock = stats(sh.type, sh.up).stock;
       s.history.push(Object.assign({ day: g.day, income: inc, infl, regen: Math.max(0, regen), incoming: s.incoming.slice() }, s.stats));
       s.street = null;
     });
@@ -333,43 +397,42 @@ const Core = (function () {
   }
   function nextMorning(g) {
     if (g.phase !== 'evening' || g.over) return;
-    g.day++; g.phase = 'morning'; g.morningLeft = BAL.eco.morningTime;
+    g.day++; g.phase = 'morning'; g.morningLeft = BAL.eco.morningTime; snapMorning(g);
   }
   function finish(g, winner, why) { g.phase = 'over'; g.over = { winner, why }; }
 
   // ---------------------------------------------------------------- бот
+  // Бот видит ту же волну, что и игрок, и подбирает башни перебором с симуляцией этой волны.
   function evalShops(shops, day, margin, threat) {
-    const st = new Street(shops.map(s => Object.assign({}, s, { stock: stats(s.type, s.up).stock })), dayBuyers(day, threat || [], 0, margin), 0.1, false).run();
+    const st = new Street(shops, dayBuyers(day, threat || [], 0, margin), 0.1, false).run();
     return st.income - 2.5 * st.unmet - 3 * st.comp;
   }
   function candidateCells(s) {
     const free = allCells().filter(c => !shopAt(s, c.col, c.side, c.row));
-    free.sort((a, b) => (a.row - b.row) * 3 + Math.abs(a.col - 4.5) - Math.abs(b.col - 4.5));
-    const near = free.filter(c => c.row === 1).slice(0, 4), far = free.filter(c => c.row === 2).slice(0, 2);
-    return near.concat(far);
+    free.sort((a, b) => (a.row - b.row) * 3 + Math.abs(a.col - 4.5) - Math.abs(b.col - 4.5) || a.side - b.side);
+    return free.filter(c => c.row === 1).slice(0, 3).concat(free.filter(c => c.row === 2).slice(0, 2));
   }
-  function capacity(s) { // скорость обслуживания по видам покупателей
+  function capacity(s) { // урон в секунду по каждому виду врага
     const cap = {};
-    for (const bt of Object.keys(BAL.buyers)) cap[bt] = s.shops.reduce((a, sh) => a + stats(sh.type, sh.up).rate * mult(bt, sh.type), 0);
+    for (const bt of Object.keys(BAL.buyers)) cap[bt] = s.shops.reduce((a, sh) => { const st = stats(sh.type, sh.up); return a + (st.atk ? st.rate * vsArmor(st.atk, bt) : 0); }, 0);
     return cap;
   }
   function botMorning(g, si, style) {
     style = style || 'balanced';
-    const s = g.sides[si], o = g.sides[1 - si], day = g.day, U = BAL.council.upgrades;
+    const s = g.sides[si], o = (g.snap && g.snap[1 - si]) || g.sides[1 - si], day = g.day, U = BAL.council.upgrades;
     const aggro = style === 'aggressive' ? 1 : style === 'defensive' ? 0.35 : 0.7;
-    // 1. Защита Совета (влияние)
+    // 1. Защита Короля (кристаллы)
     const low = s.trust < s.trustMax * (style === 'defensive' ? 0.9 : 0.7);
     if (low) {
       for (const id of ['reception', 'heralds', 'authority']) {
         const lv = s.upg[id]; if (lv < 3 && s.influence >= U[id].costs[lv]) { act(g, si, { kind: 'council', id }); break; }
       }
     }
-    // 2. Лавки под завтрашнюю волну (жадный перебор с симуляцией)
+    // 2. Башни под эту волну (жадный перебор с симуляцией)
     const margin = 1.15;
-    // бот ждёт самую дорогую интригу, на которую у соперника хватает влияния
     const can = BAL.intrigues.filter(I => I.cost <= o.influence).pop();
     const threat = can && day <= 3 ? [can.id] : [];
-    for (let iter = 0; iter < 8; iter++) {
+    for (let iter = 0; iter < 7; iter++) {
       const base = evalShops(s.shops, day, margin, threat);
       let best = null;
       const consider = (a, cost, shops) => {
@@ -379,28 +442,26 @@ const Core = (function () {
         if (gain > 1 && (!best || v > best.v)) best = { a, v };
       };
       for (const c of candidateCells(s)) for (const t of TYPES) {
-        if (c.row === 2 && t !== 'cannon') continue;
-        const S = BAL.shops[t];
-        consider({ kind: 'build', type: t, col: c.col, side: c.side, row: c.row }, S.cost,
+        const st = stats(t, false);
+        if (c.row === 2 && !st.aura && st.range < 3) continue;
+        consider({ kind: 'build', type: t, col: c.col, side: c.side, row: c.row }, BAL.shops[t].cost,
           s.shops.concat([{ type: t, up: false, col: c.col, side: c.side, row: c.row }]));
       }
-      for (const sh of s.shops) if (!sh.up) consider({ kind: 'upgrade', id: sh.id }, BAL.shops[sh.type].up,
-        s.shops.map(x => x === sh ? Object.assign({}, x, { up: true }) : x));
+      for (const sh of s.shops) if (!sh.up) for (const br of ['a', 'b']) consider({ kind: 'upgrade', id: sh.id, branch: br }, BAL.shops[sh.type].ups[br].cost,
+        s.shops.map(x => x === sh ? Object.assign({}, x, { up: br }) : x));
       if (!best) break;
       act(g, si, best.a);
     }
-    // 3. Связи — вложение в будущее
+    // 3. Шахты — вложение в будущее
     const want = style === 'aggressive' ? 4 : 3;
     if (day <= 6 && s.conn < want && s.coins >= BAL.eco.connCost(s.conn) + 25) act(g, si, { kind: 'conn' });
-    // 4. Запас монет: если денег много, строим универсальные лавки на будущее
+    // 4. Много золота: строим универсальные башни про запас
     for (let k = 0; k < 3 && s.coins > 150; k++) {
-      const up = s.shops.filter(x => !x.up).sort((a, b) => BAL.shops[a.type].up - BAL.shops[b.type].up)[0];
-      if (up && s.coins - BAL.shops[up.type].up > 60) { act(g, si, { kind: 'upgrade', id: up.id }); continue; }
       const c = candidateCells(s)[0]; if (!c) break;
-      const t = c.row === 2 ? 'cannon' : ['cannon', 'mage', 'archer'][(s.shops.length) % 3];
+      const t = c.row === 2 ? 'crossbow' : ['catapult', 'mage', 'stone', 'archer'][s.shops.length % 4];
       if (s.coins - BAL.shops[t].cost > 60) act(g, si, { kind: 'build', type: t, col: c.col, side: c.side, row: c.row }); else break;
     }
-    // 5. Интриги против соперника (бьём туда, где у него слабое обслуживание)
+    // 5. Наёмники: бьём туда, где у соперника мало урона по этой броне
     if (day >= 2 && rand(g) < aggro) {
       const reserve = low ? 3 : 0, cap = capacity(o);
       for (let k = 0; k < 2; k++) {
@@ -408,21 +469,21 @@ const Core = (function () {
         if (!opts.length) break;
         let best = null, bv = -1;
         for (const I of opts) {
-          const bt = I.groups[0][0], v = I.cost * (1 + 6 / (1 + cap[bt])) * (0.85 + 0.3 * rand(g));
+          const bt = I.groups[I.groups.length - 1][0], v = I.cost * (1 + 6 / (1 + cap[bt])) * (0.85 + 0.3 * rand(g));
           if (v > bv) { bv = v; best = I; }
         }
         act(g, si, { kind: 'intrigue', id: best.id });
         if (rand(g) > aggro) break;
       }
     }
-    // 6. Остаток влияния — в Совет
+    // 6. Остаток кристаллов — Королю
     for (const id of ['reception', 'heralds', 'authority']) {
       const lv = s.upg[id];
       if (lv < 3 && s.influence >= U[id].costs[lv] + (style === 'aggressive' ? 6 : 2)) act(g, si, { kind: 'council', id });
     }
   }
 
-  return { BAL, TYPES, INTR, DAYS, Street, newGame, act, startDay, tick, evening, nextMorning, botMorning,
-           waveSummary, dayBuyers, stats, cellPos, mult, allCells, shopAt, refund, capacity, rand };
+  return { BAL, ARMOR, ATTACK, TYPES, INTR, DAYS, Street, newGame, act, startDay, tick, evening, nextMorning, botMorning,
+           waveSummary, dayBuyers, stats, cellPos, mult, vsArmor, allCells, shopAt, refund, capacity, rand };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

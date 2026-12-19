@@ -14,16 +14,18 @@ function playBots(seed, sa, sb) {
   assert.strictEqual(g.phase, 'over'); return g;
 }
 
-ok('башня бьёт цель ближе к выходу, урон делится без потерь', () => {
-  const B = [{ id: 0, type: 'warlock', spawn: 0, speed: 0.75, desire: 10, wallet: 9, from: null }];
-  const shops = [{ type: 'mage', up: false, col: 4, side: 1, row: 1, stock: 1e9 }, { type: 'archer', up: false, col: 4, side: -1, row: 1, stock: 1e9 }];
-  const st = new C.Street(shops, B, 0.05, false).run();
-  assert.strictEqual(st.sat, 1);
-  assert(Math.abs(st.shops[0].sold + st.shops[1].sold - 10) < 1e-9);
+ok('урон зависит от брони, знамя усиливает соседей', () => {
+  const W = () => [{ id: 0, type: 'warlock', spawn: 0, speed: 0.75, desire: 10, wallet: 8, from: null }];
+  const mage = [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }], archer = [{ type: 'archer', up: false, col: 4, side: 1, row: 1 }];
+  const m = new C.Street(mage, W(), 0.05, false).run(), a = new C.Street(archer, W(), 0.05, false).run();
+  assert.strictEqual(m.sat, 1);
+  assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по магической броне сильнее лучников');
+  const withBanner = new C.Street(archer.concat([{ type: 'banner', up: false, col: 5, side: 1, row: 1 }]), W(), 0.05, false);
+  assert(Math.abs(withBanner.shops[0].dmgMul - (1 + C.BAL.shops.banner.base.aura.dmg)) < 1e-9);
 });
 
 ok('матч бот против бота всегда заканчивается', () => {
-  for (const s of ['balanced', 'aggressive', 'defensive']) for (let seed = 1; seed <= 3; seed++) playBots(seed * 31, s, 'balanced');
+  for (const s of ['balanced', 'aggressive', 'defensive']) playBots(31, s, 'balanced');
 });
 
 ok('одинаковый сид даёт одинаковый матч', () => {

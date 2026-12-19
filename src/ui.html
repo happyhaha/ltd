@@ -66,18 +66,21 @@ header{padding:8px 10px 6px;color:#f6ead3}
 footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12px;box-shadow:0 -6px 20px #0006}
 .wave{font-size:13px;color:var(--soft);display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-bottom:8px}
 .wave b{color:var(--ink)}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:3px;vertical-align:-1px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:3px;vertical-align:-1px;flex:none}
 .tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-bottom:8px}
 .tabs button{height:38px;border-radius:9px;background:#ead9b8;font-size:13px;font-weight:500}
 .tabs button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
 .body{height:136px;overflow-y:auto;overscroll-behavior:contain}
 .hint{color:var(--soft);font-size:14px;margin:4px 0}
 .opts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.opt{background:var(--paper);border:2px solid var(--line);border-radius:12px;padding:7px 7px 8px;text-align:left;min-height:44px;display:flex;flex-direction:column;gap:2px}
+.opt{background:var(--paper);border:2px solid var(--line);border-radius:12px;padding:6px 7px;text-align:left;min-height:44px;display:flex;flex-direction:column;gap:2px}
 .opt:disabled{opacity:.45}
 .opt .t{font-weight:700;font-size:14px;display:flex;align-items:center;gap:5px}
 .opt .c{font-weight:700;display:inline-flex;align-items:center;gap:3px}
 .opt small{color:var(--soft);font-size:11.5px;line-height:1.25}
+.opt .c2{display:flex;align-items:center;gap:2px 6px;color:var(--ink);font-weight:500;flex-wrap:wrap}
+.nw{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}
+.opt .c2 .ico{width:12px;height:12px}
 .list{display:flex;flex-direction:column;gap:6px}
 .li{display:flex;align-items:center;gap:8px;background:var(--paper);border:2px solid var(--line);border-radius:12px;padding:7px 8px}
 .li .tx{flex:1}
@@ -96,7 +99,7 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 .stat{background:var(--paper);border-radius:10px;padding:7px 9px;font-size:13px;border-left:4px solid var(--me)}
 .stat.r{border-left-color:var(--rival)}
 .stat b{font-size:15px}
-@media (max-height:680px){.body{height:108px}.tabs button{height:34px}.go{height:44px;margin-top:6px}.wave{margin-bottom:5px}footer{padding-top:8px}}
+@media (max-height:680px){.body{height:118px}.tabs button{height:34px}.go{height:44px;margin-top:6px}.wave{margin-bottom:5px}footer{padding-top:8px}}
 </style>
 <footer id="panel"></footer>
 </div>
@@ -116,6 +119,12 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 .tbl .me{color:var(--me);font-weight:700}.tbl .rv{color:var(--rival);font-weight:700}
 .big{font:700 44px/1 Philosopher,serif;margin:4px 0 8px}
 .proto{font-size:12px;color:var(--soft);margin-top:10px}
+.h3{font:700 18px/1.2 Philosopher,serif;margin:14px 0 6px}
+.sheet ul.sm{font-size:13px}.sheet ul.sm li{margin:4px 0}
+.scroll{overflow-x:auto}
+.mx{border-collapse:collapse;font-size:12px;background:var(--paper);border-radius:10px;min-width:100%}
+.mx th,.mx td{padding:5px 6px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left}
+.mx thead th{font-weight:500;color:var(--soft)}
 </style>
 <div class="ov" id="ov"><div class="sheet" id="sheet"></div></div>
 
@@ -131,9 +140,8 @@ const C = Core, B = C.BAL;
 if (!CanvasRenderingContext2D.prototype.roundRect) CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h) { this.rect(x, y, w, h); };
 const $ = id => document.getElementById(id);
 const cv = $('cv'), cx = cv.getContext('2d');
-const SC = { archer: '#3f8f3a', cannon: '#d4702a', mage: '#7d4cc0' };
-const BC = { goblin: '#4c7a1c', knight: '#a8581e', warlock: '#5b2c91', boss: '#7a2424' };
-const BPREF = { goblin: 'archer', knight: 'cannon', warlock: 'mage' };
+const SC = { archer: '#3f8f3a', crossbow: '#2f6f5a', catapult: '#b9472a', stone: '#8a6a44', mage: '#7d4cc0', banner: '#d4a017' };
+const BC = { goblin: '#5a8f24', wolf: '#7d7468', berserk: '#a8582a', shaman: '#3f6b5e', knight: '#8c96a3', warlock: '#5b2c91', ghost: '#bfe3f5', golem: '#7a7062', boss: '#5e7a4a' };
 const SIDEC = ['#2e5aa8', '#b8322a'];
 const ICO = {
   coin: '<svg class="ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#e8b83a" stroke="#9a6b0c" stroke-width="1.5"/><path d="M8 4.5v7M5.8 6.2h4.4M5.8 9.8h4.4" stroke="#9a6b0c" stroke-width="1.3"/></svg>',
@@ -192,26 +200,41 @@ function shade(hex, f) { const n = parseInt(hex.slice(1), 16); let r = n >> 16, 
 function drawShop(R, sh, live) {
   const { x, y } = cellXY(R, sh.col, sh.side, sh.row), s = R.cs, col = SC[sh.type], r = s * 0.42;
   const oct = (rad, rot) => Array.from({ length: 8 }, (_, i) => [x + rad * Math.cos(i * Math.PI / 4 + rot), y + rad * Math.sin(i * Math.PI / 4 + rot)]);
-  // тень и каменное основание
+  if (sh.type === 'banner') { // знамя: древко с полотнищем и мягкий круг ауры
+    const st = C.stats(sh.type, sh.up);
+    cx.beginPath(); cx.arc(x, y, st.aura.r * s, 0, Math.PI * 2); cx.fillStyle = '#f0bd2e14'; cx.fill();
+    cx.setLineDash([s * 0.1, s * 0.12]); cx.strokeStyle = '#f0bd2e66'; cx.lineWidth = 1.5; cx.stroke(); cx.setLineDash([]);
+    poly(oct(r * 0.55, Math.PI / 8).map(p => [p[0] + s * 0.04, p[1] + s * 0.06]), '#00000033');
+    poly(oct(r * 0.55, Math.PI / 8), '#c4bcab', '#6a6253', Math.max(1, s * 0.03));
+    const wave = Math.sin(performance.now() / 260 + sh.col) * s * 0.04;
+    cx.strokeStyle = '#4a3a1a'; cx.lineWidth = Math.max(2, s * 0.06); cx.beginPath(); cx.moveTo(x - s * 0.1, y + s * 0.18); cx.lineTo(x - s * 0.1, y - s * 0.42); cx.stroke();
+    const fc = sh.up === 'a' ? '#c8352a' : sh.up === 'b' ? '#2e7fc4' : col;
+    poly([[x - s * 0.08, y - s * 0.4], [x + s * 0.36, y - s * 0.33 + wave], [x + s * 0.3, y - s * 0.12 + wave], [x - s * 0.08, y - s * 0.06]], fc, shade(fc, -0.4), 1.5);
+    poly([[x + s * 0.11, y - s * 0.3 + wave / 2], [x + s * 0.17, y - s * 0.22 + wave / 2], [x + s * 0.11, y - s * 0.14 + wave / 2], [x + s * 0.05, y - s * 0.22 + wave / 2]], '#fff3c4');
+    return;
+  }
+  // тень, каменное основание, зубцы
   poly(oct(r, Math.PI / 8).map(p => [p[0] + s * 0.05, p[1] + s * 0.07]), '#00000033');
   poly(oct(r, Math.PI / 8), '#c4bcab', '#6a6253', Math.max(1, s * 0.035));
   poly(oct(r * 0.86, Math.PI / 8), '#a9a08e');
-  // зубцы
   for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, px = x + r * 0.93 * Math.cos(a), py = y + r * 0.93 * Math.sin(a); cx.fillStyle = '#ddd5c4'; cx.fillRect(px - s * 0.045, py - s * 0.045, s * 0.09, s * 0.09); }
-  // граненая крыша
+  // граненая крыша цвета башни
   const roof = oct(r * 0.68, 0);
   for (let i = 0; i < 8; i++) poly([[x, y], roof[i], roof[(i + 1) % 8]], i % 2 ? shade(col, -0.18) : i % 4 === 0 ? shade(col, 0.18) : col);
-  // значок
   const k = s * 0.12;
-  cx.save(); cx.translate(x, y); cx.lineCap = 'round';
-  if (sh.type === 'archer') { cx.strokeStyle = '#fff6dc'; cx.lineWidth = Math.max(1.5, s * 0.045); cx.beginPath(); cx.arc(-k * 0.3, 0, k * 1.0, -1.1, 1.1); cx.stroke(); cx.beginPath(); cx.moveTo(-k * 0.6, 0); cx.lineTo(k * 1.1, 0); cx.stroke(); poly([[k * 1.2, 0], [k * 0.75, -k * 0.35], [k * 0.75, k * 0.35]], '#fff6dc'); }
-  if (sh.type === 'cannon') { cx.beginPath(); cx.arc(0, 0, k * 0.85, 0, Math.PI * 2); cx.fillStyle = '#2b2b2b'; cx.fill(); cx.beginPath(); cx.arc(0, 0, k * 0.4, 0, Math.PI * 2); cx.fillStyle = '#000'; cx.fill(); }
-  if (sh.type === 'mage') { const gr = cx.createRadialGradient(0, 0, 0, 0, 0, k * 1.1); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.45, '#d6b8ff'); gr.addColorStop(1, '#d6b8ff00'); cx.fillStyle = gr; cx.beginPath(); cx.arc(0, 0, k * 1.1, 0, Math.PI * 2); cx.fill(); }
+  cx.save(); cx.translate(x, y); cx.lineCap = 'round'; cx.lineJoin = 'round';
+  const lw = Math.max(1.5, s * 0.045), light = '#fff6dc';
+  if (sh.type === 'archer') { cx.strokeStyle = light; cx.lineWidth = lw; cx.beginPath(); cx.arc(-k * 0.3, 0, k * 1.0, -1.1, 1.1); cx.stroke(); cx.beginPath(); cx.moveTo(-k * 0.6, 0); cx.lineTo(k * 1.1, 0); cx.stroke(); poly([[k * 1.2, 0], [k * 0.75, -k * 0.35], [k * 0.75, k * 0.35]], light); }
+  if (sh.type === 'crossbow') { cx.strokeStyle = light; cx.lineWidth = lw; cx.beginPath(); cx.moveTo(0, k * 1.1); cx.lineTo(0, -k * 1.0); cx.stroke(); cx.beginPath(); cx.arc(0, k * 0.2, k * 1.05, Math.PI * 1.15, Math.PI * 1.85); cx.stroke(); poly([[0, -k * 1.25], [-k * 0.35, -k * 0.75], [k * 0.35, -k * 0.75]], light); }
+  if (sh.type === 'catapult') { cx.strokeStyle = '#6b4a24'; cx.lineWidth = lw * 1.4; cx.beginPath(); cx.moveTo(-k * 0.9, k * 0.7); cx.lineTo(k * 0.6, -k * 0.7); cx.stroke(); cx.beginPath(); cx.arc(k * 0.7, -k * 0.8, k * 0.45, 0, Math.PI * 2); cx.fillStyle = sh.up === 'a' ? '#ff8a2a' : '#4a4a4a'; cx.fill(); }
+  if (sh.type === 'stone') { poly([[-k, k * 0.2], [-k * 0.5, -k * 0.8], [k * 0.4, -k * 0.95], [k * 1.0, -k * 0.1], [k * 0.6, k * 0.8], [-k * 0.5, k * 0.85]], '#8d8678', '#3f3a33', 1.2); poly([[-k * 0.5, -k * 0.8], [k * 0.4, -k * 0.95], [k * 0.1, -k * 0.1]], '#b0a898'); }
+  if (sh.type === 'mage') { const gr = cx.createRadialGradient(0, 0, 0, 0, 0, k * 1.1); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.45, sh.up === 'a' ? '#bfe9ff' : '#d6b8ff'); gr.addColorStop(1, '#d6b8ff00'); cx.fillStyle = gr; cx.beginPath(); cx.arc(0, 0, k * 1.1, 0, Math.PI * 2); cx.fill(); }
   cx.restore();
-  if (sh.up) { // улучшена: золотое кольцо и флажок
-    poly(oct(r + s * 0.05, Math.PI / 8), null, '#f0bd2e', Math.max(2, s * 0.06));
+  if (sh.up) { // улучшена: кольцо и флажок цвета ветки
+    const uc = sh.up === 'a' ? '#f0bd2e' : '#5ad1ff';
+    poly(oct(r + s * 0.05, Math.PI / 8), null, uc, Math.max(2, s * 0.06));
     cx.strokeStyle = '#4a3a1a'; cx.lineWidth = 1.5; cx.beginPath(); cx.moveTo(x + r * 0.7, y - r * 0.2); cx.lineTo(x + r * 0.7, y - r * 1.05); cx.stroke();
-    poly([[x + r * 0.7, y - r * 1.05], [x + r * 1.15, y - r * 0.9], [x + r * 0.7, y - r * 0.75]], '#f0bd2e');
+    poly([[x + r * 0.7, y - r * 1.05], [x + r * 1.15, y - r * 0.9], [x + r * 0.7, y - r * 0.75]], uc);
   }
 }
 
@@ -236,14 +259,13 @@ function drawStreet(R, now) {
   }
   cx.strokeStyle = '#ffffff80'; cx.lineWidth = Math.max(1.5, s * 0.06); cx.lineCap = 'round';
   for (let c = 1; c < 10; c += 2) { const x = R.ox + s * 2.5, y = R.top + c * s; cx.beginPath(); cx.moveTo(x - s * 0.16, y - s * 0.08); cx.lineTo(x, y + s * 0.1); cx.lineTo(x + s * 0.16, y - s * 0.08); cx.stroke(); }
-  // выделенная клетка
+  // выделенная клетка и дальность выбранной башни
   if (mine && sel && g.phase === 'morning') {
     const p = cellXY(R, sel.col, sel.side, sel.row);
     rr(p.x - s * 0.47, p.y - s * 0.47, s * 0.94, s * 0.94, s * 0.1, '#ffffff55', '#1d2a14', Math.max(2, s * 0.06));
   }
-  // дальность выбранной башни
   const selShop = mine && sel && g.phase === 'morning' ? C.shopAt(side, sel.col, sel.side, sel.row) : null;
-  if (selShop) {
+  if (selShop && C.stats(selShop.type, selShop.up).range > 0) {
     const p = cellXY(R, selShop.col, selShop.side, selShop.row), st = C.stats(selShop.type, selShop.up);
     cx.save(); cx.beginPath(); cx.rect(R.ox, R.top, W, s * 10); cx.clip();
     cx.beginPath(); cx.arc(p.x, p.y, st.range * s, 0, Math.PI * 2); cx.fillStyle = '#ffffff30'; cx.fill();
@@ -254,20 +276,35 @@ function drawStreet(R, now) {
   drawCouncil(R, side, si);
   if (!live) return;
   const st = side.street;
-  for (const b of st.active) drawBuyer(R, b);
-  // выстрелы
+  for (const b of st.active) drawBuyer(R, b, now);
+  // выстрелы: у каждого типа атаки свой
   cx.lineCap = 'round';
-  for (const s2 of st.shops) if (s2.target && s2.target.state === 'walking') {
-    const p = cellXY(R, s2.ref.col, s2.ref.side, s2.ref.row), q = buyerXY(R, s2.target);
-    if (s2.type === 'archer') { cx.setLineDash([s * 0.14, s * 0.22]); cx.lineDashOffset = -now * 0.06; cx.strokeStyle = '#fff3c4'; cx.lineWidth = Math.max(1.5, s * 0.045); }
-    if (s2.type === 'cannon') { cx.setLineDash([s * 0.08, s * 0.34]); cx.lineDashOffset = -now * 0.04; cx.strokeStyle = '#1f1f1f'; cx.lineWidth = Math.max(2.5, s * 0.09); }
-    if (s2.type === 'mage') { cx.setLineDash([]); cx.strokeStyle = '#b48cff66'; cx.lineWidth = Math.max(4, s * 0.14); cx.beginPath(); cx.moveTo(p.x, p.y); cx.lineTo(q.x, q.y); cx.stroke(); cx.strokeStyle = '#efe4ff'; cx.lineWidth = Math.max(1.5, s * 0.04); }
-    cx.beginPath(); cx.moveTo(p.x, p.y); cx.lineTo(q.x, q.y); cx.stroke(); cx.setLineDash([]);
-    if (s2.type === 'cannon') { const pulse = 0.6 + 0.4 * Math.sin(now / 90); cx.beginPath(); cx.arc(q.x, q.y, B.shops.cannon.splash.r * s * pulse, 0, Math.PI * 2); cx.strokeStyle = '#ff9a3c99'; cx.lineWidth = 2; cx.stroke(); }
+  for (const s2 of st.shops) {
+    const tg = s2.targets.filter(b => b.state === 'walking');
+    if (!tg.length) continue;
+    const p = cellXY(R, s2.ref.col, s2.ref.side, s2.ref.row), t = s2.type, S = s2.st;
+    if (S.aoe) { const pulse = (now / 600) % 1; cx.beginPath(); cx.arc(p.x, p.y, S.range * s * pulse, 0, Math.PI * 2); cx.strokeStyle = `rgba(150,110,60,${0.7 * (1 - pulse)})`; cx.lineWidth = Math.max(2, s * 0.08); cx.stroke(); continue; }
+    let from = p;
+    tg.forEach((b, i) => {
+      const q = buyerXY(R, b);
+      if (t === 'archer' || t === 'crossbow') { cx.setLineDash([s * 0.14, s * 0.22]); cx.lineDashOffset = -now * 0.06; cx.strokeStyle = t === 'archer' ? '#fff3c4' : '#e8e2d0'; cx.lineWidth = Math.max(1.5, s * (t === 'archer' ? 0.045 : 0.06)); }
+      if (t === 'catapult') { cx.setLineDash([s * 0.08, s * 0.34]); cx.lineDashOffset = -now * 0.04; cx.strokeStyle = s2.ref.up === 'a' ? '#ff7a1a' : '#1f1f1f'; cx.lineWidth = Math.max(2.5, s * 0.09); }
+      if (t === 'stone') { cx.setLineDash([s * 0.18, s * 0.2]); cx.lineDashOffset = -now * 0.05; cx.strokeStyle = '#6b5a44'; cx.lineWidth = Math.max(3, s * 0.1); }
+      if (t === 'mage') { cx.setLineDash([]); const c1 = s2.ref.up === 'a' ? '#8fd8ff66' : '#b48cff66'; cx.strokeStyle = c1; cx.lineWidth = Math.max(4, s * 0.14); cx.beginPath(); cx.moveTo(from.x, from.y); cx.lineTo(q.x, q.y); cx.stroke(); cx.strokeStyle = '#efe4ff'; cx.lineWidth = Math.max(1.5, s * 0.04); }
+      cx.beginPath(); cx.moveTo(from.x, from.y); cx.lineTo(q.x, q.y); cx.stroke(); cx.setLineDash([]);
+      if (S.splash && i === 0) { const pulse = 0.6 + 0.4 * Math.sin(now / 90); cx.beginPath(); cx.arc(q.x, q.y, S.splash.r * s * pulse, 0, Math.PI * 2); cx.strokeStyle = '#ff9a3c99'; cx.lineWidth = 2; cx.stroke(); }
+      if (S.chain) from = q;
+    });
   }
-  // эффекты
+  // эффекты: монеты, гибель врага, прорыв
   for (const f of g.fx) if (f.side === si) {
     const a = 1 - f.t / 1.6, y = R.top + Math.min(f.x, 10) * s - f.t * s * 0.9, x = R.ox + s * 2.5 + s * 0.6;
+    if (f.kind === 'coin' && f.t < 0.5) { // облачко на месте гибели
+      const k = f.t / 0.5, cy0 = R.top + Math.min(f.x, 10) * s, c0 = BC[f.type] || '#888';
+      cx.globalAlpha = 1 - k;
+      for (let i = 0; i < 6; i++) { const an = i * Math.PI / 3 + f.id; cx.beginPath(); cx.arc(R.ox + s * 2.5 + Math.cos(an) * s * 0.35 * k, cy0 + Math.sin(an) * s * 0.35 * k, s * 0.08 * (1 - k * 0.5), 0, Math.PI * 2); cx.fillStyle = i % 2 ? c0 : '#fff3c4'; cx.fill(); }
+      cx.globalAlpha = 1;
+    }
     cx.globalAlpha = Math.max(0, a); cx.font = `700 ${Math.max(11, s * 0.34)}px Rubik`; cx.textAlign = 'left';
     if (f.kind === 'coin') { cx.fillStyle = '#5a3a00'; T(R, '+' + fmt(f.v), x + 1, y + 1); cx.fillStyle = '#ffd34d'; T(R, '+' + fmt(f.v), x, y); }
     else { cx.fillStyle = '#ffdfd9'; cx.textAlign = 'center'; T(R, 'прорыв!', R.ox + s * 2.5, R.cb - f.t * s * 0.5); }
@@ -275,21 +312,108 @@ function drawStreet(R, now) {
   }
 }
 function buyerXY(R, b) { const j = ((b.id * 7) % 3 - 1) * R.cs * 0.2; return { x: R.ox + R.cs * 2.5 + j, y: R.top + b.x * R.cs }; }
-function drawBuyer(R, b) {
-  const { x, y } = buyerXY(R, b), s = R.cs, t = b.type, big = t === 'boss', rad = s * (big ? 0.3 : t === 'warlock' ? 0.2 : t === 'knight' ? 0.18 : 0.15), c = BC[t];
-  cx.beginPath(); cx.arc(x + s * 0.03, y + s * 0.05, rad, 0, Math.PI * 2); cx.fillStyle = '#00000038'; cx.fill();
-  if (b.slowed) { cx.beginPath(); cx.arc(x, y, rad * 1.35, 0, Math.PI * 2); cx.fillStyle = '#b48cff55'; cx.fill(); }
-  if (t === 'goblin') { poly([[x - rad * 0.9, y - rad * 0.2], [x - rad * 1.5, y - rad * 0.9], [x - rad * 0.4, y - rad * 0.7]], shade(c, 0.2)); poly([[x + rad * 0.9, y - rad * 0.2], [x + rad * 1.5, y - rad * 0.9], [x + rad * 0.4, y - rad * 0.7]], shade(c, 0.2)); }
-  if (big) { poly([[x - rad * 0.7, y - rad * 0.5], [x - rad * 1.1, y - rad * 1.3], [x - rad * 0.3, y - rad * 0.85]], '#e9dcc2', '#5a4a3a', 1); poly([[x + rad * 0.7, y - rad * 0.5], [x + rad * 1.1, y - rad * 1.3], [x + rad * 0.3, y - rad * 0.85]], '#e9dcc2', '#5a4a3a', 1); }
-  const n = t === 'knight' ? 4 : t === 'warlock' ? 3 : 6, rot = t === 'knight' ? Math.PI / 4 : t === 'warlock' ? -Math.PI / 2 : 0.5;
-  poly(Array.from({ length: n }, (_, i) => [x + rad * Math.cos(i * 2 * Math.PI / n + rot), y + rad * Math.sin(i * 2 * Math.PI / n + rot)]), c, shade(c, -0.45), 1.5);
-  if (t === 'knight') { cx.fillStyle = '#2a2a2a'; cx.fillRect(x - rad * 0.45, y - rad * 0.12, rad * 0.9, rad * 0.22); }
-  else { cx.fillStyle = t === 'warlock' ? '#c8ff7a' : '#ffe66b'; cx.beginPath(); cx.arc(x - rad * 0.28, y, rad * 0.13, 0, Math.PI * 2); cx.arc(x + rad * 0.28, y, rad * 0.13, 0, Math.PI * 2); cx.fill(); }
-  // полоса здоровья
-  const f = Math.max(0, b.left / b.desire), bw = Math.max(rad * 2.4, s * 0.45), bh = Math.max(3, s * 0.08), by = y - rad - bh - s * 0.06;
+
+// Враги: смотрят вниз (по ходу движения). ph — фаза шага, привязана к пройденному пути.
+const SIZE = { goblin: 0.15, wolf: 0.15, berserk: 0.18, shaman: 0.17, knight: 0.19, warlock: 0.19, ghost: 0.17, golem: 0.27, boss: 0.31 };
+function ell(x, y, rx, ry, fill, stroke, lw) { cx.beginPath(); cx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); if (fill) { cx.fillStyle = fill; cx.fill(); } if (stroke) { cx.strokeStyle = stroke; cx.lineWidth = lw || 1; cx.stroke(); } }
+function drawBuyer(R, b, now) {
+  const { x, y } = buyerXY(R, b), s = R.cs, t = b.type, r = s * SIZE[t], c = BC[t], dk = shade(c, -0.45);
+  const ph = b.x * 9 + b.id, sw = Math.sin(ph), bob = Math.abs(Math.cos(ph)) * r * 0.08;
+  cx.save(); cx.lineCap = 'round'; cx.lineJoin = 'round';
+  ell(x + s * 0.03, y + r * 0.6, r * 1.0, r * 0.45, '#00000035');
+  if (b.slow < 1 && !B.buyers[t].unslowable) ell(x, y, r * 1.45, r * 1.45, '#9fd8ff40', '#bfe9ffaa', 1.5);
+  const leg = (dx, k) => ell(x + dx, y + r * 0.55 + sw * r * 0.35 * k, r * 0.2, r * 0.28, dk);
+  const Y = y - bob;
+  if (t === 'goblin') {
+    leg(-r * 0.4, 1); leg(r * 0.4, -1);
+    poly([[x - r * 0.75, Y - r * 0.35], [x - r * 1.55, Y - r * 0.95], [x - r * 0.45, Y - r * 0.75]], shade(c, 0.15), dk, 1);
+    poly([[x + r * 0.75, Y - r * 0.35], [x + r * 1.55, Y - r * 0.95], [x + r * 0.45, Y - r * 0.75]], shade(c, 0.15), dk, 1);
+    ell(x, Y, r * 0.85, r * 0.9, c, dk, 1.5);
+    ell(x - r * 0.3, Y + r * 0.05, r * 0.14, r * 0.16, '#ffe66b'); ell(x + r * 0.3, Y + r * 0.05, r * 0.14, r * 0.16, '#ffe66b');
+    cx.strokeStyle = '#cfd6db'; cx.lineWidth = Math.max(1.5, r * 0.18); cx.beginPath(); cx.moveTo(x + r * 0.8, Y + r * 0.2); cx.lineTo(x + r * 1.15, Y + r * 0.9 + sw * r * 0.2); cx.stroke();
+  } else if (t === 'wolf') {
+    const wag = Math.sin(now / 90 + b.id) * r * 0.35;
+    cx.strokeStyle = shade(c, -0.2); cx.lineWidth = r * 0.35; cx.beginPath(); cx.moveTo(x, Y - r * 0.9); cx.quadraticCurveTo(x + wag, Y - r * 1.4, x + wag * 1.3, Y - r * 1.7); cx.stroke();
+    for (const [dx, dy, k] of [[-0.45, -0.5, 1], [0.45, -0.5, -1], [-0.45, 0.4, -1], [0.45, 0.4, 1]]) ell(x + dx * r, Y + dy * r + sw * r * 0.3 * k, r * 0.17, r * 0.24, dk);
+    ell(x, Y - r * 0.1, r * 0.62, r * 1.0, c, dk, 1.5);
+    poly([[x - r * 0.5, Y + r * 0.5], [x + r * 0.5, Y + r * 0.5], [x, Y + r * 1.35]], shade(c, 0.12), dk, 1.2);
+    poly([[x - r * 0.45, Y + r * 0.55], [x - r * 0.6, Y + r * 0.15], [x - r * 0.15, Y + r * 0.45]], dk);
+    poly([[x + r * 0.45, Y + r * 0.55], [x + r * 0.6, Y + r * 0.15], [x + r * 0.15, Y + r * 0.45]], dk);
+    ell(x - r * 0.18, Y + r * 0.8, r * 0.09, r * 0.09, '#ffd84a'); ell(x + r * 0.18, Y + r * 0.8, r * 0.09, r * 0.09, '#ffd84a');
+  } else if (t === 'berserk') {
+    const rage = b.left < b.desire * 0.5;
+    if (rage) ell(x, Y, r * 1.5, r * 1.5, '#ff3a2a33');
+    leg(-r * 0.4, 1); leg(r * 0.4, -1);
+    rr(x - r * 0.8, Y - r * 0.75, r * 1.6, r * 1.5, r * 0.35, rage ? '#c23a22' : c, dk, 1.5);
+    poly([[x - r * 0.55, Y - r * 0.6], [x - r * 1.1, Y - r * 1.25], [x - r * 0.3, Y - r * 0.8]], '#efe3c8', '#5a4a3a', 1);
+    poly([[x + r * 0.55, Y - r * 0.6], [x + r * 1.1, Y - r * 1.25], [x + r * 0.3, Y - r * 0.8]], '#efe3c8', '#5a4a3a', 1);
+    ell(x - r * 0.28, Y, r * 0.12, r * 0.12, rage ? '#fff04a' : '#ffffff'); ell(x + r * 0.28, Y, r * 0.12, r * 0.12, rage ? '#fff04a' : '#ffffff');
+    const ax = x + r * 0.95, ay = Y + sw * r * 0.3;
+    cx.strokeStyle = '#6b4a24'; cx.lineWidth = Math.max(1.5, r * 0.16); cx.beginPath(); cx.moveTo(ax, ay - r * 0.7); cx.lineTo(ax, ay + r * 0.7); cx.stroke();
+    poly([[ax, ay + r * 0.6], [ax + r * 0.55, ay + r * 0.35], [ax + r * 0.55, ay + r * 0.95]], '#cfd6db', '#4a555c', 1);
+  } else if (t === 'shaman') {
+    const pr = (now / 900 + b.id * 0.13) % 1;
+    ell(x, Y, B.buyers.shaman.heal.r * s * (0.5 + 0.5 * pr), B.buyers.shaman.heal.r * s * (0.5 + 0.5 * pr), null, `rgba(120,230,120,${0.5 * (1 - pr)})`, 2);
+    poly([[x, Y - r * 1.0], [x + r * 0.95, Y + r * 0.85], [x - r * 0.95, Y + r * 0.85]], c, dk, 1.5);
+    ell(x, Y - r * 0.15, r * 0.42, r * 0.42, '#e8d6b0', dk, 1);
+    cx.fillStyle = '#2a1a10'; cx.fillRect(x - r * 0.25, Y - r * 0.2, r * 0.5, r * 0.1);
+    cx.strokeStyle = '#6b4a24'; cx.lineWidth = Math.max(1.5, r * 0.15); cx.beginPath(); cx.moveTo(x - r * 1.0, Y + r * 0.9); cx.lineTo(x - r * 1.0, Y - r * 0.9); cx.stroke();
+    ell(x - r * 1.0, Y - r * 1.0, r * 0.28, r * 0.28, '#7cf07c', '#2f7a2f', 1);
+  } else if (t === 'knight') {
+    leg(-r * 0.38, 1); leg(r * 0.38, -1);
+    rr(x - r * 0.8, Y - r * 0.8, r * 1.6, r * 1.6, r * 0.3, '#a8b0ba', '#4a525c', 1.5);
+    rr(x - r * 0.55, Y - r * 0.6, r * 1.1, r * 0.95, r * 0.25, '#c9d0d8', '#4a525c', 1);
+    cx.fillStyle = '#1f2328'; cx.fillRect(x - r * 0.42, Y - r * 0.1, r * 0.84, r * 0.14);
+    const sx = x - r * 0.95;
+    poly([[sx - r * 0.35, Y - r * 0.2], [sx + r * 0.35, Y - r * 0.2], [sx + r * 0.3, Y + r * 0.5], [sx, Y + r * 0.85], [sx - r * 0.3, Y + r * 0.5]], c, dk, 1.2);
+  } else if (t === 'warlock') {
+    const orb = now / 300 + b.id;
+    poly([[x, Y - r * 1.15], [x + r * 0.95, Y + r * 0.9], [x - r * 0.95, Y + r * 0.9]], c, dk, 1.5);
+    poly([[x, Y - r * 1.15], [x + r * 0.95, Y + r * 0.9], [x, Y + r * 0.9]], shade(c, -0.15));
+    ell(x, Y + r * 0.05, r * 0.45, r * 0.4, '#1a0f24');
+    ell(x - r * 0.17, Y + r * 0.05, r * 0.09, r * 0.09, '#e8b6ff'); ell(x + r * 0.17, Y + r * 0.05, r * 0.09, r * 0.09, '#e8b6ff');
+    const ox = x + Math.cos(orb) * r * 1.2, oy = Y + Math.sin(orb) * r * 0.6;
+    const gr = cx.createRadialGradient(ox, oy, 0, ox, oy, r * 0.45); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.5, '#c58cff'); gr.addColorStop(1, '#c58cff00');
+    cx.fillStyle = gr; cx.beginPath(); cx.arc(ox, oy, r * 0.45, 0, Math.PI * 2); cx.fill();
+  } else if (t === 'ghost') {
+    const fl = Math.sin(now / 200 + b.id) * r * 0.15;
+    cx.globalAlpha = 0.8;
+    cx.beginPath(); cx.moveTo(x - r * 0.85, Y + r * 0.3 + fl);
+    cx.arc(x, Y + r * 0.3 + fl, r * 0.85, Math.PI, 0, true);
+    for (let i = 0; i <= 4; i++) { const xx = x + r * 0.85 - i * r * 0.425; cx.lineTo(xx, Y - r * 0.6 + fl - ((i % 2) ? r * 0.55 : 0) + Math.sin(now / 150 + i) * r * 0.1); }
+    cx.closePath(); cx.fillStyle = '#dff4ff'; cx.fill(); cx.strokeStyle = '#7fb3d6'; cx.lineWidth = 1.2; cx.stroke();
+    cx.globalAlpha = 1;
+    ell(x - r * 0.3, Y + r * 0.45 + fl, r * 0.14, r * 0.2, '#2a3d55'); ell(x + r * 0.3, Y + r * 0.45 + fl, r * 0.14, r * 0.2, '#2a3d55');
+  } else if (t === 'golem') {
+    leg(-r * 0.45, 1); leg(r * 0.45, -1);
+    poly([[x - r * 0.9, Y - r * 0.3], [x - r * 0.5, Y - r * 0.95], [x + r * 0.45, Y - r * 0.9], [x + r * 0.95, Y - r * 0.2], [x + r * 0.7, Y + r * 0.7], [x - r * 0.6, Y + r * 0.75]], c, '#2e2a25', 1.5);
+    poly([[x - r * 0.5, Y - r * 0.95], [x + r * 0.45, Y - r * 0.9], [x, Y - r * 0.2]], shade(c, 0.2));
+    poly([[x + r * 0.95, Y - r * 0.2], [x + r * 0.7, Y + r * 0.7], [x + r * 0.2, Y + r * 0.1]], shade(c, -0.25));
+    ell(x - r * 1.05, Y + r * 0.15 + sw * r * 0.15, r * 0.32, r * 0.3, shade(c, -0.1), '#2e2a25', 1); ell(x + r * 1.05, Y + r * 0.15 - sw * r * 0.15, r * 0.32, r * 0.3, shade(c, -0.1), '#2e2a25', 1);
+    ell(x - r * 0.28, Y + r * 0.2, r * 0.11, r * 0.09, '#ffb03a'); ell(x + r * 0.28, Y + r * 0.2, r * 0.11, r * 0.09, '#ffb03a');
+    cx.strokeStyle = '#ffb03a88'; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(x - r * 0.1, Y - r * 0.6); cx.lineTo(x + r * 0.1, Y - r * 0.2); cx.lineTo(x - r * 0.05, Y + r * 0.05); cx.stroke();
+  } else { // тролль-вожак
+    leg(-r * 0.45, 1); leg(r * 0.45, -1);
+    ell(x, Y, r * 0.95, r * 0.9, c, dk, 2);
+    ell(x, Y + r * 0.2, r * 0.55, r * 0.45, shade(c, 0.15));
+    poly([[x - r * 0.35, Y + r * 0.45], [x - r * 0.25, Y + r * 0.85], [x - r * 0.15, Y + r * 0.45]], '#f2ead6');
+    poly([[x + r * 0.35, Y + r * 0.45], [x + r * 0.25, Y + r * 0.85], [x + r * 0.15, Y + r * 0.45]], '#f2ead6');
+    ell(x - r * 0.3, Y + r * 0.05, r * 0.1, r * 0.1, '#ffef7a'); ell(x + r * 0.3, Y + r * 0.05, r * 0.1, r * 0.1, '#ffef7a');
+    const cxl = x + r * 1.05, cyl = Y + sw * r * 0.25;
+    cx.strokeStyle = '#5a3d1e'; cx.lineWidth = r * 0.3; cx.beginPath(); cx.moveTo(cxl, cyl - r * 0.6); cx.lineTo(cxl + r * 0.15, cyl + r * 0.8); cx.stroke();
+    ell(cxl + r * 0.15, cyl + r * 0.85, r * 0.28, r * 0.3, '#6b4a24');
+    if (b.left < b.desire) for (let i = 0; i < 3; i++) { const an = now / 400 + i * 2.1; ell(x + Math.cos(an) * r * 1.1, Y + Math.sin(an) * r * 1.1, r * 0.07, r * 0.07, '#9cff8a'); }
+  }
+  if (b.burnT > 0) for (let i = 0; i < 3; i++) { const fl = (now / 120 + i * 1.7 + b.id) % 1; ell(x + (i - 1) * r * 0.5, Y - r * 0.3 - fl * r, r * 0.16 * (1 - fl), r * 0.24 * (1 - fl), i % 2 ? '#ffb02a' : '#ff5a1a'); }
+  if (b.hit) ell(x, Y, r * 1.0, r * 1.0, '#ffffff38');
+  cx.restore();
+  // значок брони и полоса здоровья
+  const f = Math.max(0, b.left / b.desire), bw = Math.max(r * 2.4, s * 0.45), bh = Math.max(3, s * 0.08), by = y - r * 1.25 - bh - s * 0.04;
   cx.fillStyle = '#2a0f0b'; cx.fillRect(x - bw / 2 - 1, by - 1, bw + 2, bh + 2);
   cx.fillStyle = f > 0.5 ? '#6ad35a' : f > 0.25 ? '#f0c23a' : '#ef5a3c'; cx.fillRect(x - bw / 2, by, bw * f, bh);
-  if (b.from != null) { cx.setLineDash([3, 3]); cx.beginPath(); cx.arc(x, y, rad + s * 0.12, 0, Math.PI * 2); cx.strokeStyle = '#ff4a3a'; cx.lineWidth = 2; cx.stroke(); cx.setLineDash([]); }
+  const ac = C.ARMOR[B.buyers[t].armor].color, sx = x - bw / 2 - bh * 1.6, sy = by - bh * 0.4, sh = bh * 1.9;
+  poly([[sx, sy], [sx + sh * 0.9, sy], [sx + sh * 0.9, sy + sh * 0.55], [sx + sh * 0.45, sy + sh], [sx, sy + sh * 0.55]], ac, '#1a120c', 1);
+  if (b.from != null) { cx.setLineDash([3, 3]); cx.beginPath(); cx.arc(x, y, r * 1.35 + s * 0.06, 0, Math.PI * 2); cx.strokeStyle = '#ff4a3a'; cx.lineWidth = 2; cx.stroke(); cx.setLineDash([]); }
 }
 function drawCouncil(R, side, si) {
   const s = R.cs, y0 = R.cb + s * 0.12, c = SIDEC[si], comp = g.phase !== 'day', h = comp ? s * 0.95 : s * 2.0;
@@ -362,10 +486,21 @@ $('views').addEventListener('click', e => { const b = e.target.closest('button')
 function waveHTML(day, label) {
   const w = C.waveSummary(day);
   return `<div class="wave"><b>${label}${w.fair ? ' · вожаки!' : ''}</b>` + w.groups.map(gr =>
-    `<span><i class="dot" style="background:${BC[gr.type]}"></i>${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(здоровье ${fmt(gr.desire)})</small></span>`).join('') + '</div>';
+    `<span><i class="dot" style="background:${C.ARMOR[B.buyers[gr.type].armor].color}"></i>${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small></span>`).join('') + '</div>';
 }
-const likes = { archer: 'гоблинов', cannon: 'латников', mage: 'колдунов' };
-function shopLine(t, up, short) { const st = C.stats(t, up); return short ? `урон ${st.rate} · дальн. ${st.range}` : `урон ${st.rate}/с · дальность ${st.range}`; }
+// против какой брони атака сильна и слаба
+function armorTxt(atk) {
+  if (!atk) return '';
+  const v = C.ATTACK[atk].vs, nm = k => C.ARMOR[k].name.toLowerCase();
+  const good = Object.keys(v).filter(k => v[k] >= 1.3).map(nm), bad = Object.keys(v).filter(k => v[k] <= 0.7).map(nm);
+  return `сильна: ${good.join(', ')} · слаба: ${bad.join(', ')}`;
+}
+function shopLine(t, up, short) {
+  const st = C.stats(t, up);
+  if (st.aura) return `аура: +${Math.round(st.aura.dmg * 100)}% урона${st.aura.range ? ', +' + st.aura.range + ' дальности' : ''}`;
+  return short ? `урон ${st.rate} · дальн. ${st.range}` : `${C.ATTACK[st.atk].name.toLowerCase()} · урон ${st.rate}/с · дальность ${st.range}`;
+}
+const atkDot = t => B.shops[t].atk ? `<i class="dot" style="background:${C.ATTACK[B.shops[t].atk].color}"></i>` : `<i class="dot" style="background:${SC.banner}"></i>`;
 
 function renderPanel() {
   const P = $('panel'), me = g.sides[0];
@@ -385,15 +520,13 @@ function renderPanel() {
     const shop = sel && C.shopAt(me, sel.col, sel.side, sel.row);
     if (!sel) body = `<p class="hint">Нажмите на клетку своего поля, чтобы поставить башню. Башня бьёт врагов на дороге в пределах своей дальности: чем ближе к дороге, тем дольше она их достаёт.</p><p class="hint">Башен: <b>${me.shops.length}</b> · доход за волну: <b>${B.eco.baseIncome + me.bonus}</b></p>`;
     else if (!shop) body = `<div class="opts">${C.TYPES.map(t => { const S = B.shops[t]; return `<button class="opt" data-build="${t}" ${me.coins < S.cost ? 'disabled' : ''}>
-      <span class="t"><i class="dot" style="background:${SC[t]}"></i>${S.name}</span><span class="c">${ICO.coin}${S.cost}</span>
-      <small>против ${likes[t]}</small><small>${shopLine(t, false, true)}</small><small>${S.what}</small></button>`; }).join('')}</div>`;
+      <span class="t">${S.name}</span><small class="c2"><span class="nw">${atkDot(t)}${S.atk ? C.ATTACK[S.atk].name : 'аура'}</span><span class="nw">${ICO.coin}${S.cost}</span></small></button>`; }).join('')}</div>`;
     else {
       const S = B.shops[shop.type], r = C.refund(g, shop);
-      body = `<div class="li"><div class="tx"><b><i class="dot" style="background:${SC[shop.type]}"></i>${S.name}${shop.up ? ' · улучшена' : ''}</b><small>${shopLine(shop.type, shop.up)} · сильна против ${likes[shop.type]} · ${S.what}</small>
-        ${shop.up ? '' : `<small>после улучшения: ${shopLine(shop.type, true)}</small>`}</div></div>
-      <div class="row" style="margin-top:6px">${shop.up ? '' : `<button class="btn" style="flex:1" data-up="${shop.id}" ${me.coins < S.up ? 'disabled' : ''}>Улучшить · ${ICO.coin}${S.up}</button>`}
-      <button class="btn alt" style="flex:1" data-sell="${shop.id}">Продать · +${r}</button></div>
-      <small class="hint" style="display:block;font-size:12px">${shop.builtDay === g.day ? 'Поставлена сегодня: при продаже вернётся всё.' : 'Поставлена раньше: при продаже вернётся половина вложенного.'}</small>`;
+      body = `<div class="li"><div class="tx"><b>${atkDot(shop.type)}${S.name}${shop.up ? ' · ' + S.ups[shop.up].name : ''}</b><small>${shopLine(shop.type, shop.up)}</small><small>${S.atk ? armorTxt(S.atk) : S.role}</small></div>
+        <button class="btn sm alt" data-sell="${shop.id}">Продать +${r}</button></div>
+      ${shop.up ? '' : `<div class="opts" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-top:6px">${['a', 'b'].map(br => { const u = S.ups[br]; return `<button class="opt" data-up="${shop.id}" data-br="${br}" ${me.coins < u.cost ? 'disabled' : ''}>
+        <span class="t"><i class="dot" style="background:${br === 'a' ? '#f0bd2e' : '#5ad1ff'}"></i>${u.name}</span><small class="c2"><span class="nw">${ICO.coin}${u.cost}</span><span>${u.what}</span></small></button>`; }).join('')}</div>`}`;
     }
   } else if (tab === 'intr') {
     const counts = {}; me.ordered.forEach(id => counts[id] = (counts[id] || 0) + 1);
@@ -428,7 +561,7 @@ $('panel').addEventListener('click', e => {
   if (b.id === 'bGo') { beginDay(); return; }
   let r;
   if (d.build) r = C.act(g, 0, { kind: 'build', type: d.build, col: sel.col, side: sel.side, row: sel.row });
-  else if (d.up) r = C.act(g, 0, { kind: 'upgrade', id: +d.up });
+  else if (d.up) r = C.act(g, 0, { kind: 'upgrade', id: +d.up, branch: d.br });
   else if (d.sell) { r = C.act(g, 0, { kind: 'sell', id: +d.sell }); if (r.ok) toast('Продано: +' + r.msg + ' золота'); }
   else if (d.intr) { r = C.act(g, 0, { kind: 'intrigue', id: d.intr }); if (r.ok) toast('Нанято: ' + C.INTR[d.intr].name); }
   else if (d.cou) { r = C.act(g, 0, { kind: 'council', id: d.cou }); if (r.ok) toast(B.council.upgrades[d.cou].name + ': улучшено'); }
@@ -532,7 +665,7 @@ function peerRoom() {
 }
 let roomP = null;
 function getRoom() { if (!roomP) roomP = (IN_CLAUDE ? window.claude.use('room') : Promise.resolve(peerRoom())).catch(() => null); return roomP; }
-const newCode = () => Array.from({ length: 5 }, () => 'abcdefghjkmnpqrstuvwxyz23456789'[(Math.random() * 31) | 0]).join('');
+const newCode = () => String(1000 + Math.floor(Math.random() * 9000));
 function mpOpp() {
   if (!mp || !mp.room) return null;
   const ps = mp.room.peers().filter(p => !p.isMe && p.presence && p.presence.code === mp.code && p.presence.role !== mp.role);
@@ -545,7 +678,7 @@ async function joinGame(code, role) {
   const room = await getRoom();
   if (!room) { showNoRoom(); return; }
   let r;
-  try { r = await room.join('z-' + code, role); } catch (e) { showNoRoom(); return; }
+  try { r = await room.join('z-' + code, role); } catch (e) { if (role === 'host' && e && e.type === 'unavailable-id' && mp && mp.code === code) { showHost(); return; } showNoRoom(); return; }
   if (!mp || mp.code !== code) { r.leave(); return; }
   mp.room = r;
   r.presence({ v: 1, code, role, day: 0, ready: false, st: null, with: null }).catch(() => {});
@@ -591,7 +724,7 @@ function applyOpp(st) { // данные от другого игрока: про
   const seen = new Set();
   o.shops = (Array.isArray(st.shops) ? st.shops : []).filter(sh => sh && C.TYPES.includes(sh.type) && [1, -1].includes(sh.side) && [1, 2].includes(sh.row)
     && Number.isInteger(sh.col) && sh.col >= 0 && sh.col < 10 && !seen.has(sh.col + ':' + sh.side + ':' + sh.row) && seen.add(sh.col + ':' + sh.side + ':' + sh.row))
-    .slice(0, 40).map(sh => ({ id: num(sh.id, 0) | 0, type: sh.type, up: !!sh.up, col: sh.col, side: sh.side, row: sh.row, builtDay: num(sh.builtDay, 0), invested: num(sh.invested, 0), stock: 1e9 }));
+    .slice(0, 40).map(sh => ({ id: num(sh.id, 0) | 0, type: sh.type, up: sh.up === 'a' || sh.up === 'b' ? sh.up : false, col: sh.col, side: sh.side, row: sh.row, builtDay: num(sh.builtDay, 0), invested: num(sh.invested, 0), stock: 1e9 }));
 }
 function mpReady() {
   if (!mp || mp.ready || g.phase !== 'morning') return;
@@ -611,9 +744,9 @@ function showMenu() {
   openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 10 волн.</p>
   <button class="btn go" data-a="bot">Играть против бота</button>
   <button class="btn go" style="background:#2f6b2a" data-a="host">Играть с другом</button>
-  <div class="row" style="margin-top:10px"><input id="iCode" maxlength="8" placeholder="код от друга" autocomplete="off" autocapitalize="off" style="flex:1;height:44px;border-radius:11px;border:2px solid var(--line);padding:0 12px;font:16px Rubik;background:var(--paper);user-select:text">
+  <div class="row" style="margin-top:10px"><input id="iCode" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="код из 4 цифр" autocomplete="off" style="flex:1;height:44px;border-radius:11px;border:2px solid var(--line);padding:0 12px;font:16px Rubik;background:var(--paper);user-select:text">
   <button class="btn" data-a="join">Войти</button></div>
-  <p class="proto">Нажмите «?» в игре, чтобы прочитать правила.</p>`);
+  <p class="proto">Нажмите «?» в игре: там правила, башни, враги и таблица урона по броне.</p>`);
 }
 function showHost() {
   const code = newCode(), link = SHARE + '#z-' + code;
@@ -621,7 +754,7 @@ function showHost() {
   openOv(`<h2>Игра с другом</h2><p class="lead">Отправьте другу эту ссылку. Игра начнётся, как только он её откроет.</p>
   <input id="iLink" readonly value="${link}" style="width:100%;height:44px;border-radius:11px;border:2px solid var(--line);padding:0 10px;font:14px Rubik;background:var(--paper);user-select:text">
   <button class="btn go" data-a="copy">Скопировать ссылку</button>
-  <p class="lead" style="margin-top:12px">Код игры: <b style="font-size:20px;letter-spacing:.08em">${code}</b>. Его можно ввести вручную в меню.</p>
+  <p class="lead" style="margin-top:12px">Код игры: <b style="font-size:28px;letter-spacing:.15em">${code}</b><br>Друг вводит его в меню: «Войти».</p>
   <p class="hint">Ждём друга…</p>
   <p class="proto">${IN_CLAUDE ? 'Другу нужен аккаунт Claude и доступ к этой странице: пригласите его через «Поделиться».' : 'Не закрывайте эту страницу, пока друг подключается.'}</p>
   <button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Отмена</button>`);
@@ -647,19 +780,29 @@ $('sheet').addEventListener('click', e => {
   if (a === 'close') closeOv(); if (a === 'next') nextDay(); if (a === 'again') newMatch();
   if (a === 'bot') startBot(); if (a === 'host') { leaveGame(); showHost(); }
   if (a === 'menu') { leaveGame(); mode = 'bot'; g = C.newGame(1); shownPhase = null; renderPanel(); showMenu(); }
-  if (a === 'join') { const v = ($('iCode').value || '').trim().toLowerCase(); if (!/^[a-z0-9]{4,8}$/.test(v)) { toast('Код — 4–8 латинских букв или цифр', true); return; } leaveGame(); showJoining(v); joinGame(v, 'guest'); }
+  if (a === 'join') { const v = ($('iCode').value || '').replace(/\D/g, ''); if (!/^[0-9]{4}$/.test(v)) { toast('Код — 4 цифры', true); return; } leaveGame(); showJoining(v); joinGame(v, 'guest'); }
   if (a === 'copy') { const t = $('iLink').value; try { navigator.clipboard.writeText(t).then(() => toast('Ссылка скопирована'), () => { $('iLink').select(); toast('Выделите ссылку и скопируйте её'); }); } catch (err) { $('iLink').select(); } }
 });
 $('bHelp').addEventListener('click', showIntro);
 
 function showIntro() {
-  openOv(`<h2>Застава</h2><p class="lead">Дуэль башен с ботом. У каждого своё поле и свой Король. 10 волн.</p>
-  <ul><li><b>Подготовка.</b> Видно, какие враги идут в этой волне. Ставьте башни на клетки рядом с дорогой: лучники сильны против гоблинов, пушка — против латников и задевает соседей, маг — против колдунов и замедляет.</li>
-  <li><b>Волна.</b> Враги идут по дороге. Башни бьют их в пределах дальности; за каждого убитого — золото. Полоса над врагом — его здоровье.</li>
-  <li><b>Король.</b> Прорвавшиеся бьются с Королём по одному, остальные бьют по стенам, пока ждут.</li>
+  const arm = Object.keys(C.ARMOR), atk = Object.keys(C.ATTACK);
+  const cell = v => `<td style="text-align:center;font-weight:700;color:${v >= 1.3 ? '#2f7a2a' : v <= 0.7 ? '#b3261e' : 'var(--soft)'}">${Math.round(v * 100)}%</td>`;
+  const matrix = `<div class="scroll"><table class="mx"><thead><tr><th></th>${arm.map(k => `<th><i class="dot" style="background:${C.ARMOR[k].color}"></i>${C.ARMOR[k].name}</th>`).join('')}</tr></thead>
+    <tbody>${atk.map(k => `<tr><th><i class="dot" style="background:${C.ATTACK[k].color}"></i>${C.ATTACK[k].name}</th>${arm.map(a => cell(C.ATTACK[k].vs[a])).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const towers = C.TYPES.map(t => { const S = B.shops[t]; return `<li><b>${S.name}</b> (${S.atk ? C.ATTACK[S.atk].name.toLowerCase() : 'поддержка'}, ${S.cost} золота) — ${S.role}. Улучшения: «${S.ups.a.name}» — ${S.ups.a.what}; «${S.ups.b.name}» — ${S.ups.b.what}.</li>`; }).join('');
+  const foes = Object.entries(B.buyers).map(([k, U]) => `<li><i class="dot" style="background:${C.ARMOR[U.armor].color}"></i><b>${U.name}</b> — ${C.ARMOR[U.armor].name.toLowerCase()} броня${U.ability ? ', ' + U.ability : ''}.</li>`).join('');
+  openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 10 волн.</p>
+  <ul><li><b>Подготовка.</b> Видно, какие враги идут. Ставьте башни у дороги: каждая бьёт врагов в пределах дальности. За каждого убитого — золото.</li>
+  <li><b>Атака и броня.</b> У каждой башни свой тип атаки, у каждого врага — своя броня. Цветной значок рядом с полосой здоровья врага — его броня. Подбирайте башни под волну.</li>
+  <li><b>Улучшения.</b> Нажмите на свою башню: у каждой два улучшения на выбор, взять можно одно.</li>
+  <li><b>Король.</b> Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам, пока ждут.</li>
   <li><b>Наёмники.</b> За кристаллы отправляйте врагов на поле соперника. Каждый найм навсегда увеличивает ваш доход.</li>
   <li><b>Победа.</b> Король соперника пал, или после 10 волн ваш Король здоровее.</li></ul>
-  <button class="btn go" data-a="close">Продолжить</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню</button><p class="proto">Прототип: черновые цифры баланса, простая графика.</p>`);
+  <h3 class="h3">Урон атаки по броне</h3>${matrix}
+  <h3 class="h3">Башни</h3><ul class="sm">${towers}</ul>
+  <h3 class="h3">Враги</h3><ul class="sm">${foes}</ul>
+  <button class="btn go" data-a="close">Продолжить</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню</button><p class="proto">Прототип: черновые цифры баланса.</p>`);
 }
 function showEvening() {
   const [a, b] = g.sides, ha = a.history.at(-1), hb = b.history.at(-1);
@@ -700,7 +843,8 @@ function loop(now) {
 }
 // точка клетки на экране (для автотестов)
 window.__bz = { cell(col, side, row) { const R = rects().find(r => r.si === 0); if (!R) return null; const p = cellXY(R, col, side, row), r = cv.getBoundingClientRect();
-  return R.hor ? { x: r.left + R.sx + p.y, y: r.top + R.sy + R.cs * 5 - p.x, hor: true, cs: R.cs } : { x: r.left + R.sx + p.x, y: r.top + R.sy + p.y, hor: false, cs: R.cs }; } };
+  return R.hor ? { x: r.left + R.sx + p.y, y: r.top + R.sy + R.cs * 5 - p.x, hor: true, cs: R.cs } : { x: r.left + R.sx + p.x, y: r.top + R.sy + p.y, hor: false, cs: R.cs }; },
+  auto() { if (g.phase === 'morning' && mode === 'bot') { C.botMorning(g, 0, 'balanced'); renderPanel(); } }, day: () => g.day, phase: () => g.phase };
 const H = window.claude?.hot;
 if (H?.ready) H.ready(start); else start(H?.data ?? {});
 }
