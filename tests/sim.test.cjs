@@ -16,10 +16,10 @@ function playBots(seed, sa, sb) {
 
 ok('урон зависит от брони, знамя усиливает соседей', () => {
   const W = () => [{ id: 0, type: 'warlock', spawn: 0, speed: 0.75, desire: 10, wallet: 8, from: null }];
-  const mage = [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }], archer = [{ type: 'archer', up: false, col: 4, side: 1, row: 1 }];
+  const mage = [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }], archer = [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }];
   const m = new C.Street(mage, W(), 0.05, false).run(), a = new C.Street(archer, W(), 0.05, false).run();
   assert.strictEqual(m.sat, 1);
-  assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по магической броне сильнее лучников');
+  assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по магической броне сильнее арбалетчиков');
   const withBanner = new C.Street(archer.concat([{ type: 'banner', up: false, col: 5, side: 1, row: 1 }]), W(), 0.05, false);
   assert(Math.abs(withBanner.shops[0].dmgMul - (1 + C.BAL.shops.banner.base.aura.dmg)) < 1e-9);
 });

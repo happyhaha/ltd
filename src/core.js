@@ -27,17 +27,11 @@ const Core = (function () {
     street: { length: 10, rows: 2, road: 1 },
     dt: 0.05,
     shops: {
-      archer: { name: 'Лучники', atk: 'pierce', cost: 30, role: 'дёшево и быстро',
-        base: { rate: 1.6, range: 2.2 },
-        ups: { a: { name: 'Меткие стрелки', cost: 30, rate: 3.0, range: 2.7, what: 'больше урона и дальности' },
-               b: { name: 'Залп', cost: 35, rate: 1.9, range: 2.3, targets: 2, what: 'стреляют сразу по 2 врагам' },
-               a2: { name: 'Снайперы', cost: 70, rate: 5.5, range: 3.2, execute: 0.2, what: 'сильный выстрел и добивают врагов с 20% здоровья' },
-               b2: { name: 'Шквал стрел', cost: 75, rate: 3.4, range: 2.6, targets: 4, what: 'стреляют сразу по 4 врагам' } } },
-      ballista: { name: 'Баллиста', atk: 'pierce', cost: 50, role: 'болт пробивает колонну',
-        base: { rate: 2.4, range: 3.6, line: { len: 1.5, k: 1 } },
-        ups: { a: { name: 'Бронебойные болты', cost: 45, rate: 3.0, range: 3.6, line: { len: 1.5, k: 1 }, pierceArmor: 'half', what: 'броня режет урон вдвое меньше' },
-               b: { name: 'Длинные болты', cost: 45, rate: 2.8, range: 4.0, line: { len: 2.5, k: 1 }, what: 'болт пробивает колонну длиннее' },
-               a2: { name: 'Осадные болты', cost: 90, rate: 6.0, range: 3.8, line: { len: 1.5, k: 1 }, pierceArmor: 'full', what: 'броня не спасает, урон вдвое выше' },
+      crossbow: { name: 'Арбалетчики', atk: 'pierce', cost: 40, role: 'бьют очень далеко',
+        base: { rate: 2.2, range: 3.6 },
+        ups: { a: { name: 'Бронебойные болты', cost: 40, rate: 3.0, range: 3.6, pierceArmor: 'half', what: 'броня режет урон вдвое меньше' },
+               b: { name: 'Пробивные болты', cost: 45, rate: 2.6, range: 4.0, line: { len: 2, k: 1 }, what: 'болт пробивает колонну врагов насквозь' },
+               a2: { name: 'Осадные болты', cost: 85, rate: 6.0, range: 3.8, pierceArmor: 'full', what: 'броня не спасает, урон вдвое выше' },
                b2: { name: 'Скорпион', cost: 90, rate: 4.6, range: 4.8, line: { len: 4, k: 1 }, what: 'болт прошивает полдороги' } } },
       catapult: { name: 'Катапульта', atk: 'siege', cost: 50, role: 'взрыв по площади',
         base: { rate: 2.4, range: 3.0, splash: { r: 0.9, k: 0.85 } },
@@ -547,7 +541,7 @@ const Core = (function () {
         act(g, si, { kind: 'upgrade', id: up.id, branch: br }); continue;
       }
       const c = candidateCells(s)[0]; if (!c) break;
-      const pref = (c.row === 2 ? ['ballista', 'catapult', 'banner'] : ['catapult', 'mage', 'stone', 'archer', 'frost', 'ballista']).filter(t => allowed.includes(t));
+      const pref = (c.row === 2 ? ['crossbow', 'catapult', 'banner'] : ['catapult', 'mage', 'stone', 'crossbow', 'frost']).filter(t => allowed.includes(t));
       const t = pref.length ? pref[s.shops.length % pref.length] : allowed[0];
       if (c.row === 2 && !stats(t, false).aura && stats(t, false).range < 3) break;
       if (s.coins - BAL.shops[t].cost > 60) act(g, si, { kind: 'build', type: t, col: c.col, side: c.side, row: c.row }); else break;

@@ -149,7 +149,7 @@ const C = Core, B = C.BAL;
 if (!CanvasRenderingContext2D.prototype.roundRect) CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h) { this.rect(x, y, w, h); };
 const $ = id => document.getElementById(id);
 const cv = $('cv'); let cx = cv.getContext('2d');
-const SC = { archer: '#3f8f3a', ballista: '#5b4a3a', catapult: '#b9472a', stone: '#8a6a44', mage: '#7d4cc0', frost: '#5aa7d6', banner: '#d4a017' };
+const SC = { crossbow: '#2f6f5a', catapult: '#b9472a', stone: '#8a6a44', mage: '#7d4cc0', frost: '#5aa7d6', banner: '#d4a017' };
 const BC = { goblin: '#5a8f24', wolf: '#7d7468', berserk: '#a8582a', shaman: '#3f6b5e', knight: '#8c96a3', warlock: '#5b2c91', ghost: '#bfe3f5', golem: '#7a7062', boss: '#5e7a4a' };
 const SIDEC = ['#2e5aa8', '#b8322a'];
 const ICO = {
@@ -236,8 +236,7 @@ function drawShop(R, sh, live, ico) {
   const k = s * 0.12;
   cx.save(); cx.translate(x, y); cx.lineCap = 'round'; cx.lineJoin = 'round';
   const lw = Math.max(1.5, s * 0.045), light = '#fff6dc';
-  if (sh.type === 'archer') { cx.strokeStyle = light; cx.lineWidth = lw; cx.beginPath(); cx.arc(-k * 0.3, 0, k * 1.0, -1.1, 1.1); cx.stroke(); cx.beginPath(); cx.moveTo(-k * 0.6, 0); cx.lineTo(k * 1.1, 0); cx.stroke(); poly([[k * 1.2, 0], [k * 0.75, -k * 0.35], [k * 0.75, k * 0.35]], light); }
-  if (sh.type === 'ballista') { // большой лук на станине и тяжёлый болт
+  if (sh.type === 'crossbow') { // арбалет: лук на станине и тяжёлый болт
     cx.strokeStyle = '#3a2a1a'; cx.lineWidth = lw * 1.6; cx.beginPath(); cx.moveTo(0, k * 1.2); cx.lineTo(0, -k * 0.9); cx.stroke();
     cx.strokeStyle = light; cx.lineWidth = lw * 1.2; cx.beginPath(); cx.arc(0, k * 0.35, k * 1.15, Math.PI * 1.12, Math.PI * 1.88); cx.stroke();
     cx.strokeStyle = '#cfd6db'; cx.lineWidth = lw; cx.beginPath(); cx.moveTo(0, k * 0.9); cx.lineTo(0, -k * 1.3); cx.stroke();
@@ -321,8 +320,7 @@ function drawStreet(R, now) {
     let from = p;
     tg.forEach((b, i) => {
       const q = buyerXY(R, b);
-      if (t === 'archer') { cx.setLineDash([s * 0.14, s * 0.22]); cx.lineDashOffset = -now * 0.06; cx.strokeStyle = '#fff3c4'; cx.lineWidth = Math.max(1.5, s * 0.045); }
-      if (t === 'ballista') { cx.setLineDash([s * 0.3, s * 0.25]); cx.lineDashOffset = -now * 0.08; cx.strokeStyle = '#e8e2d0'; cx.lineWidth = Math.max(2.5, s * 0.09); }
+      if (t === 'crossbow') { cx.setLineDash([s * 0.3, s * 0.25]); cx.lineDashOffset = -now * 0.08; cx.strokeStyle = '#e8e2d0'; cx.lineWidth = Math.max(2.5, s * 0.09); }
       if (t === 'frost') { cx.setLineDash([]); cx.strokeStyle = '#bfe9ff88'; cx.lineWidth = Math.max(3, s * 0.1); cx.beginPath(); cx.moveTo(from.x, from.y); cx.lineTo(q.x, q.y); cx.stroke(); cx.strokeStyle = '#ffffff'; cx.lineWidth = Math.max(1, s * 0.03); }
       if (t === 'catapult') { cx.setLineDash([s * 0.08, s * 0.34]); cx.lineDashOffset = -now * 0.04; cx.strokeStyle = (s2.ref.up || '')[0] === 'a' ? '#ff7a1a' : '#1f1f1f'; cx.lineWidth = Math.max(2.5, s * 0.09); }
       if (t === 'stone') { cx.setLineDash([s * 0.18, s * 0.2]); cx.lineDashOffset = -now * 0.05; cx.strokeStyle = '#6b5a44'; cx.lineWidth = Math.max(3, s * 0.1); }
@@ -901,7 +899,7 @@ function showIntro() {
   <ul><li><b>Подготовка.</b> Видно, какие враги идут. Ставьте башни у дороги: каждая бьёт врагов в пределах дальности. За каждого убитого — золото.</li>
   <li><b>Атака и броня.</b> У каждой башни свой тип атаки, у каждого врага — своя броня. Цветной значок рядом с полосой здоровья врага — его броня. Подбирайте башни под волну.</li>
   <li><b>Улучшения.</b> У башни три уровня. Нажмите на свою башню: на втором уровне выбираете одну из двух веток, на третьем усиливаете выбранную.</li>
-  <li><b>Ритм волн.</b> После сильной волны обычно идёт передышка со слабыми врагами — время развиться. Сильные волны бьют по однообразной обороне, а толпы — по башням, которые бьют одну цель: против них хороши молот, катапульта и баллиста.</li>
+  <li><b>Ритм волн.</b> После сильной волны обычно идёт передышка со слабыми врагами — время развиться. Сильные волны бьют по однообразной обороне, а толпы — по башням, которые бьют одну цель: против них хороши молот, катапульта и арбалетчики с пробивными болтами.</li>
   <li><b>Король.</b> Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам, пока ждут.</li>
   <li><b>Наёмники.</b> За кристаллы отправляйте врагов на поле соперника. Каждый найм навсегда увеличивает ваш доход.</li>
   <li><b>Победа.</b> Король соперника пал, или после 30 волн ваш Король здоровее.</li></ul>

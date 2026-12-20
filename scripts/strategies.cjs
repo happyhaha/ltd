@@ -5,15 +5,13 @@ const C = require('../src/core.js'), B = C.BAL;
 const N = +process.argv[2] || 3;
 const S = {
   'Все башни (адаптивно)': C.TYPES,
-  'Только лучники': ['archer'],
-  'Только баллисты': ['ballista'],
+  'Только арбалетчики': ['crossbow'],
   'Только катапульты': ['catapult'],
   'Только молоты': ['stone'],
   'Только маги': ['mage'],
   'Только снежные': ['frost'],
-  'Лучники + знамёна': ['archer', 'banner'],
-  'Баллисты + знамёна': ['ballista', 'banner'],
-  'Лучники + снежные': ['archer', 'frost'],
+  'Арбалеты + знамёна': ['crossbow', 'banner'],
+  'Арбалеты + снежные': ['crossbow', 'frost'],
   'Молоты + катапульты': ['stone', 'catapult'],
   'Без колющих': ['catapult', 'stone', 'mage', 'frost', 'banner'],
 };
