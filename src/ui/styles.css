@@ -8,12 +8,19 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
 #app{height:100dvh;max-width:520px;margin:0 auto;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:#1f2a18;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
 header{padding:8px 10px 6px;color:#f6ead3}
-.row{display:flex;align-items:center;gap:8px}
-.top .day{font:700 19px/1 Philosopher,serif;letter-spacing:.01em;white-space:nowrap}
-.chip{padding:4px 9px;border-radius:999px;background:#ffffff1f;font-size:13px;font-weight:500;white-space:nowrap}
+.row{display:flex;align-items:center;gap:5px}
+.top .day{font:700 17px/1 Philosopher,serif;letter-spacing:.01em;white-space:nowrap}
+.chip{padding:3px 7px;border-radius:999px;background:#ffffff1f;font-size:12px;font-weight:500;white-space:nowrap}
 .chip.hot{background:var(--gold);color:#2a1d12}
 .top .sp{flex:1}
-.help{width:32px;height:32px;border-radius:50%;background:#ffffff1f;font-weight:700}
+.help{width:30px;height:30px;border-radius:50%;background:#ffffff1f;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.help.mute svg{width:16px;height:16px;display:block}
+.help.mute[aria-pressed=true]{opacity:.68}
+.pbar{height:4px;border-radius:999px;background:#0000004d;overflow:hidden;margin-top:6px}
+.pbar.off{display:none}
+.pbar i{display:block;height:100%;width:100%;background:#7ccf6a;border-radius:999px;transition:width .15s linear,background .2s}
+.pbar i.warn{background:#f0b43a}
+.pbar i.hot{background:#e3533f}
 .sides{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:6px;margin-top:7px}
 .card{background:#ffffff14;border-radius:10px;padding:6px 8px;border-left:4px solid var(--me)}
 .card.r{border-left-color:var(--rival)}
@@ -27,12 +34,12 @@ header{padding:8px 10px 6px;color:#f6ead3}
 .res span{display:inline-flex;align-items:center;gap:4px}
 .ico{width:14px;height:14px;flex:none}
 
-.views{display:flex;gap:3px;background:#ffffff14;border-radius:10px;padding:2px}
-.views button{white-space:nowrap;height:32px;padding:0 8px;border-radius:8px;color:#f6ead3;font-size:13px;font-weight:500}
+.views{display:flex;gap:2px;background:#ffffff14;border-radius:10px;padding:2px}
+.views button{white-space:nowrap;height:28px;padding:0 6px;border-radius:8px;color:#f6ead3;font-size:12px;font-weight:500}
 .views button[aria-pressed=true]{background:#f6ead3;color:var(--ink)}
 #stage{position:relative;min-height:0}
 #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:manipulation}
-#toast{position:absolute;left:50%;top:10px;transform:translateX(-50%);max-width:92%;background:#2a1d12ee;color:#fff;padding:8px 14px;border-radius:10px;font-size:14px;text-align:center;opacity:0;transition:opacity .25s;pointer-events:none}
+#toast{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:90%;background:#2a1d12ee;color:#fff;padding:7px 14px;border-radius:10px;font-size:13.5px;text-align:center;opacity:0;transition:opacity .25s;pointer-events:none;box-shadow:0 4px 16px #0006}
 #toast.on{opacity:1}
 #toast.red{background:#9e2a22f0}
 
@@ -55,6 +62,8 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 .opts.o2{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
 .opt{background:var(--paper);border:2px solid var(--line);border-radius:12px;padding:6px 7px;text-align:left;min-height:44px;display:flex;flex-direction:column;gap:2px}
 .opt:disabled{opacity:.45}
+.opt.armed{border-color:var(--gold);background:#fff3d1;box-shadow:0 0 0 2px #d49a1744}
+.opt.armed .c2{color:#7a4e00;font-weight:600}
 .opt .t{font-weight:700;font-size:14px;display:flex;align-items:center;gap:5px}
 .opt .c{font-weight:700;display:inline-flex;align-items:center;gap:3px}
 .opt small{color:var(--soft);font-size:11.5px;line-height:1.25}
@@ -110,3 +119,7 @@ footer{background:var(--panel);border-radius:16px 16px 0 0;padding:10px 12px 12p
 .mx{border-collapse:collapse;font-size:12px;background:var(--paper);border-radius:10px;min-width:100%}
 .mx th,.mx td{padding:5px 6px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left}
 .mx thead th{font-weight:500;color:var(--soft)}
+.bstyles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;background:#ead9b8;padding:3px;border-radius:12px;margin:10px 0 4px}
+.bstyles button{height:36px;border-radius:9px;font-size:11.5px;font-weight:600;padding:0 3px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bstyles button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
+.bdesc{font-size:12.5px;color:var(--soft);margin:2px 2px 2px;line-height:1.3;min-height:2.6em}

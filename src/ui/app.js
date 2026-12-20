@@ -6,14 +6,36 @@
   const ICO = {
     coin: '<svg class="ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#e8b83a" stroke="#9a6b0c" stroke-width="1.5"/><path d="M8 4.5v7M5.8 6.2h4.4M5.8 9.8h4.4" stroke="#9a6b0c" stroke-width="1.3"/></svg>',
     infl: '<svg class="ico" viewBox="0 0 16 16"><path d="M8 1l5 4.5-5 9.5-5-9.5z" fill="#9fd8f0" stroke="#22607a" stroke-width="1.1" stroke-linejoin="round"/><path d="M8 1l5 4.5H3z" fill="#d6f2fb"/></svg>',
+    sndOn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+    sndOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+  };
+  const BOT_STYLES = {
+    balanced:   { label: 'Баланс',   short: 'Бот · баланс', desc: 'Равномерно строит оборону, ставит 3 шахты и умеренно шлёт наёмников.' },
+    aggressive: { label: 'Агрессия', short: 'Бот · агресс.', desc: 'Ставит до 4 шахт, копит кристаллы 2–3 волны и бьёт тяжёлыми наёмниками.' },
+    defensive:  { label: 'Защита',   short: 'Бот · защит.',  desc: 'Рано укрепляет Короля и тянет матч в поздние волны с максимумом HP.' },
   };
   const fmt = n => Math.floor(n + 1e-6);
 
-  let g, view = 'mine', tab = 'street', sel = null, speed = 1, paused = false, acc = 0, last = 0, lastSafe = null, shownPhase = null;
-  let mode = 'bot';
+  let g, view = 'mine', tab = 'street', sel = null, previewType = null, speed = 1, paused = false, acc = 0, last = 0, lastSafe = null, shownPhase = null;
+  let mode = 'bot', botStyle = 'balanced';
   let panelState = { phase: null, day: null, tab: null, mpReady: false };
 
-  Render.init(cv, () => ({ g, view, sel }));
+  function renderMuteBtn() {
+    const btn = $('bMute'); if (!btn) return;
+    const muted = typeof SFX !== 'undefined' && SFX.isMuted();
+    btn.innerHTML = muted ? ICO.sndOff : ICO.sndOn;
+    btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    btn.title = muted ? 'Включить звук' : 'Выключить звук';
+  }
+  document.addEventListener('pointerdown', () => { if (typeof SFX !== 'undefined') SFX.unlock(); }, { once: true, passive: true });
+  $('bMute').addEventListener('click', () => {
+    if (typeof SFX === 'undefined') return;
+    SFX.unlock();
+    SFX.toggleMute();
+    renderMuteBtn();
+  });
+
+  Render.init(cv, () => ({ g, view, sel, previewType, speed, paused }));
   MP.init({
     getGame: () => g,
     getMode: () => mode,
@@ -21,7 +43,7 @@
     onStart: () => {
       closeOv();
       g = C.newGame(1);
-      sel = null; tab = 'street'; shownPhase = null;
+      sel = null; previewType = null; tab = 'street'; shownPhase = null;
       onPhase(); renderPanel();
       toast('Соперник на месте. Готовьтесь к первой волне!', false, 3000);
     },
@@ -36,6 +58,7 @@
 
   // ------------------------------------------------------------ старт и сохранение
   function start(data) {
+    renderMuteBtn();
     try { if (data && data.g) { g = JSON.parse(data.g); } } catch (e) { g = null; }
     const code = (location.hash.match(/^#z-([a-z0-9]{4,8})$/) || [])[1];
     if (code) { g = C.newGame(1); mode = 'mp'; showJoining(code); MP.joinGame(code, 'guest'); }
@@ -49,9 +72,10 @@
   // ------------------------------------------------------------ шапка (с кэшем для исключения лишних DOM-перезаписей)
   const hudCache = {
     day: null, phase: null, phaseCls: null,
+    prepOn: null, prepW: null, prepCls: null,
     bar0w: null, bar0c: null, trust0: null,
     bar1w: null, bar1c: null, trust1: null,
-    coins: null, infl: null, rival: null,
+    coins: null, infl: null, rival: null, rivalName: null,
   };
   function trustBar(i) {
     const s = g.sides[i], f = Math.max(0, s.trust) / s.trustMax;
@@ -74,7 +98,11 @@
       phTxt = MP.isReady() ? 'ждём' : 'до боя ' + Math.ceil(g.morningLeft) + ' с';
       if (g.morningLeft < 10) phCls = 'chip hot';
     } else if (g.phase === 'day') {
-      phTxt = { rest: 'Передышка', peak: 'Сильная волна', crowd: 'Толпа!', boss: 'Вожаки!' }[C.waveSummary(g.day).tag] || 'Волна';
+      const base = { rest: 'отд.', peak: 'пик', crowd: 'толпа', boss: 'босс' }[C.waveSummary(g.day).tag] || '';
+      const rem = me.street
+        ? (me.street.pending.length - me.street.pi) + me.street.active.length + (me.council ? (me.council.serving ? 1 : 0) + me.council.queue.length : 0)
+        : 0;
+      phTxt = rem > 0 ? (base ? `${base} · ${rem}` : `ост. ${rem}`) : (base || 'бой');
     } else if (g.phase === 'evening') {
       phTxt = 'Итоги';
     } else {
@@ -86,12 +114,28 @@
       if (hudCache.phaseCls !== phCls) { hudCache.phaseCls = phCls; ph.className = phCls; }
     }
 
+    // Полоса таймера подготовки
+    const prepOn = g.phase === 'morning';
+    if (hudCache.prepOn !== prepOn) {
+      hudCache.prepOn = prepOn;
+      $('prepWrap').className = prepOn ? 'pbar' : 'pbar off';
+    }
+    if (prepOn) {
+      const prepW = (Math.max(0, Math.min(1, g.morningLeft / B.eco.morningTime)) * 100).toFixed(1) + '%';
+      const prepCls = g.morningLeft < 10 ? 'hot' : g.morningLeft < 20 ? 'warn' : '';
+      if (hudCache.prepW !== prepW) { hudCache.prepW = prepW; $('prepBar').style.width = prepW; }
+      if (hudCache.prepCls !== prepCls) { hudCache.prepCls = prepCls; $('prepBar').className = prepCls; }
+    }
+
     trustBar(0); trustBar(1);
 
     const coinsVal = fmt(me.coins);
     if (hudCache.coins !== coinsVal) { hudCache.coins = coinsVal; $('hCoins').innerHTML = ICO.coin + coinsVal; }
     const inflVal = me.influence;
     if (hudCache.infl !== inflVal) { hudCache.infl = inflVal; $('hInfl').innerHTML = ICO.infl + inflVal; }
+
+    const rvName = mode === 'mp' ? 'Соперник' : BOT_STYLES[botStyle].short;
+    if (hudCache.rivalName !== rvName) { hudCache.rivalName = rvName; $('hRivalName').textContent = rvName; }
 
     const opp = mode === 'mp' ? MP.mpOpp() : null;
     const rvSnap = (g.snap && g.snap[1]) || rv;
@@ -176,8 +220,14 @@
     if (tab === 'street') {
       const shop = sel && C.shopAt(me, sel.col, sel.side, sel.row);
       if (!sel) body = `<p class="hint">Нажмите на клетку своего поля, чтобы поставить башню. Башня бьёт врагов на дороге в пределах своей дальности: чем ближе к дороге, тем дольше она их достаёт.</p><p class="hint">Башен: <b>${me.shops.length}</b> · доход за волну: <b>${B.eco.baseIncome + me.bonus}</b></p>`;
-      else if (!shop) body = `<div class="opts o2">${C.TYPES.map(t => { const S = B.shops[t]; return `<button class="opt io" data-build="${t}" ${me.coins < S.cost ? 'disabled' : ''}>
-        ${Render.img('t', t, false, 30)}<span class="tx2"><span class="t">${S.name}</span><small class="c2"><span class="nw">${atkDot(t)}${S.atk ? C.ATTACK[S.atk].name : 'аура'}</span><span class="nw">${ICO.coin}${S.cost}</span></small></span></button>`; }).join('')}</div>`;
+      else if (!shop) body = `<div class="opts o2">${C.TYPES.map(t => {
+        const S = B.shops[t], armed = previewType === t;
+        const sub = armed
+          ? `<span class="nw">Нажмите ещё раз</span><span class="nw">${ICO.coin}${S.cost}</span>`
+          : `<span class="nw">${atkDot(t)}${S.atk ? C.ATTACK[S.atk].name : 'аура'}</span><span class="nw">${ICO.coin}${S.cost}</span>`;
+        return `<button class="opt io${armed ? ' armed' : ''}" data-build="${t}" ${me.coins < S.cost ? 'disabled' : ''}>
+        ${Render.img('t', t, false, 30)}<span class="tx2"><span class="t">${S.name}</span><small class="c2">${sub}</small></span></button>`;
+      }).join('')}</div>`;
       else {
         const S = B.shops[shop.type], r = C.refund(g, shop);
         body = `<div class="li" style="padding:4px 6px">${Render.img('t', shop.type, shop.up, 36)}<div class="tx"><b>${S.name}${shop.up ? ' · ' + S.ups[shop.up].name : ''} · ур. ${C.level(shop.up)}</b><small>${shopLine(shop.type, shop.up)}${S.atk ? ' · ' + armorTxt(S.atk) : ''}</small></div>
@@ -225,17 +275,32 @@
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.cancelReady) { MP.mpCancelReady(); return; }
-    if (d.menu) { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); shownPhase = null; renderPanel(); showMenu(); return; }
-    if (d.tab) { tab = d.tab; renderPanel(); return; }
+    if (d.menu) { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; shownPhase = null; renderPanel(); showMenu(); return; }
+    if (d.tab) { tab = d.tab; previewType = null; renderPanel(); return; }
     if (d.s) { if (d.s === 'pause') paused = !paused; else { speed = +d.s; paused = false; } renderPanel(); return; }
     if (b.id === 'bGo') { beginDay(); return; }
     let r;
-    if (d.build) r = C.act(g, 0, { kind: 'build', type: d.build, col: sel.col, side: sel.side, row: sel.row });
-    else if (d.up) r = C.act(g, 0, { kind: 'upgrade', id: +d.up, branch: d.br });
-    else if (d.sell) { r = C.act(g, 0, { kind: 'sell', id: +d.sell }); if (r.ok) toast('Продано: +' + r.msg + ' золота'); }
-    else if (d.intr) { r = C.act(g, 0, { kind: 'intrigue', id: d.intr }); if (r.ok) toast('Нанято: ' + C.INTR[d.intr].name); }
-    else if (d.cou) { r = C.act(g, 0, { kind: 'council', id: d.cou }); if (r.ok) toast(B.council.upgrades[d.cou].name + ': улучшено'); }
-    else if (d.conn) { r = C.act(g, 0, { kind: 'conn' }); if (r.ok) toast('Новая шахта: +1 кристалл за волну'); }
+    if (d.build) {
+      if (previewType !== d.build) { previewType = d.build; renderPanel(); return; }
+      r = C.act(g, 0, { kind: 'build', type: d.build, col: sel.col, side: sel.side, row: sel.row });
+      previewType = null;
+      if (r.ok && typeof SFX !== 'undefined') SFX.build();
+    } else if (d.up) {
+      r = C.act(g, 0, { kind: 'upgrade', id: +d.up, branch: d.br });
+      if (r.ok && typeof SFX !== 'undefined') SFX.upgrade();
+    } else if (d.sell) {
+      r = C.act(g, 0, { kind: 'sell', id: +d.sell });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.sell(); toast('Продано: +' + r.msg + ' золота'); }
+    } else if (d.intr) {
+      r = C.act(g, 0, { kind: 'intrigue', id: d.intr });
+      if (r.ok) toast('Нанято: ' + C.INTR[d.intr].name);
+    } else if (d.cou) {
+      r = C.act(g, 0, { kind: 'council', id: d.cou });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast(B.council.upgrades[d.cou].name + ': улучшено'); }
+    } else if (d.conn) {
+      r = C.act(g, 0, { kind: 'conn' });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast('Новая шахта: +1 кристалл за волну'); }
+    }
     if (r && !r.ok) toast(r.msg, true);
     saveSafe(); renderPanel(); renderHUD();
   });
@@ -246,6 +311,7 @@
     const R = Render.rects().find(r => r.si === 0);
     if (!R) { if (view === 'rival') toast('Это поле соперника. Строить можно только на своём.'); return; }
     const c = Render.tapCell(R, px, py);
+    previewType = null;
     if (!c) { sel = null; } else if (sel && sel.col === c.col && sel.side === c.side && sel.row === c.row) sel = null; else sel = c;
     tab = 'street'; renderPanel();
   });
@@ -258,11 +324,12 @@
   }
   function beginDay() {
     if (g.phase !== 'morning') return;
-    if (mode === 'mp') { sel = null; MP.mpReady(); return; }
+    if (mode === 'mp') { sel = null; previewType = null; MP.mpReady(); return; }
     startWave();
   }
   function startWave() {
-    sel = null; C.startDay(g); acc = 0; paused = false;
+    sel = null; previewType = null; C.startDay(g); acc = 0; paused = false;
+    if (typeof SFX !== 'undefined') SFX.waveStart();
     setView('both'); renderPanel();
     const inc = g.sides[0].incoming;
     if (inc.length) toast('Соперник прислал: ' + mercList(inc), true, 3500);
@@ -276,21 +343,25 @@
     renderViews();
   }
   function nextDay() {
-    closeOv(); C.nextMorning(g); tab = 'street';
-    if (mode === 'bot') C.botMorning(g, 1, 'balanced');
+    closeOv(); C.nextMorning(g); tab = 'street'; sel = null; previewType = null;
+    if (mode === 'bot') C.botMorning(g, 1, botStyle);
     else MP.resetDayReady(g.day);
     saveSafe(); onPhase(); renderPanel();
     toast('Подготовка к волне ' + g.day);
   }
   function startBot() {
-    closeOv(); MP.leaveGame(); mode = 'bot'; g = C.newGame((Math.random() * 1e9) | 0); C.botMorning(g, 1, 'balanced');
-    sel = null; tab = 'street'; shownPhase = null; saveSafe(); onPhase(); renderPanel();
+    closeOv(); MP.leaveGame(); mode = 'bot'; g = C.newGame((Math.random() * 1e9) | 0); C.botMorning(g, 1, botStyle);
+    sel = null; previewType = null; tab = 'street'; shownPhase = null; saveSafe(); onPhase(); renderPanel();
   }
   function newMatch() { if (mode === 'bot') startBot(); else { MP.leaveGame(); showMenu(); } }
 
   // ------------------------------------------------------------ меню
   function showMenu() {
+    const styleBtns = Object.entries(BOT_STYLES).map(([k, info]) =>
+      `<button type="button" data-bstyle="${k}" aria-pressed="${botStyle === k}">${info.label}</button>`).join('');
     openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 21 волна.</p>
+    <div class="bstyles" role="group" aria-label="Стиль бота">${styleBtns}</div>
+    <p class="bdesc" id="botDesc">${BOT_STYLES[botStyle].desc}</p>
     <button class="btn go" data-a="bot">Играть против бота</button>
     <button class="btn go" style="background:#2f6b2a" data-a="host">Играть с другом</button>
     <div class="row" style="margin-top:10px"><input id="iCode" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="код из 4 цифр" autocomplete="off" style="flex:1;height:44px;border-radius:11px;border:2px solid var(--line);padding:0 12px;font:16px Rubik;background:var(--paper);user-select:text">
@@ -325,10 +396,21 @@
   function openOv(html) { $('sheet').innerHTML = html; $('ov').classList.add('on'); }
   function closeOv() { $('ov').classList.remove('on'); }
   $('sheet').addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b) return; const a = b.dataset.a;
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.bstyle) {
+      const k = b.dataset.bstyle;
+      if (BOT_STYLES[k]) {
+        botStyle = k;
+        $('sheet').querySelectorAll('[data-bstyle]').forEach(el => el.setAttribute('aria-pressed', el.dataset.bstyle === k ? 'true' : 'false'));
+        const desc = $('botDesc'); if (desc) desc.textContent = BOT_STYLES[k].desc;
+        renderHUD();
+      }
+      return;
+    }
+    const a = b.dataset.a;
     if (a === 'close') closeOv(); if (a === 'next') nextDay(); if (a === 'again') newMatch();
     if (a === 'bot') startBot(); if (a === 'host') { MP.leaveGame(); showHost(); }
-    if (a === 'menu') { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); shownPhase = null; renderPanel(); showMenu(); }
+    if (a === 'menu') { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; shownPhase = null; renderPanel(); showMenu(); }
     if (a === 'join') { const v = ($('iCode').value || '').replace(/\D/g, ''); if (!/^[0-9]{4}$/.test(v)) { toast('Код — 4 цифры', true); return; } MP.leaveGame(); showJoining(v); MP.joinGame(v, 'guest'); }
     if (a === 'copy') { const t = $('iLink').value; try { navigator.clipboard.writeText(t).then(() => toast('Ссылка скопирована'), () => { $('iLink').select(); toast('Выделите ссылку и скопируйте её'); }); } catch (err) { $('iLink').select(); } }
   });
@@ -368,6 +450,7 @@
   }
   function showOver() {
     const w = g.over.winner, t = w === 0 ? 'Победа!' : w === 1 ? 'Поражение' : 'Ничья';
+    if (typeof SFX !== 'undefined') { if (w === 0) SFX.win(); else if (w === 1) SFX.lose(); }
     const [a, b] = g.sides, row = (n, x, y) => `<div>${n}</div><div class="me">${x}</div><div class="rv">${y}</div>`;
     openOv(`<div class="big" style="color:${w === 0 ? '#2f6b2a' : w === 1 ? '#9e2a22' : '#2a1d12'}">${t}</div><p class="lead">${g.over.why}.</p>
     <div class="tbl"><div class="h"></div><div class="h">Вы</div><div class="h">Соперник</div>
@@ -386,8 +469,14 @@
       if (g.morningLeft <= 0) beginDay();
     }
     if (g.phase === 'day' && !paused) {
+      const meSt = g.sides[0].stats;
+      const sat0 = meSt ? meSt.sat : 0, comp0 = meSt ? meSt.comp : 0;
       acc += dtR * speed; let n = 0;
       while (acc >= B.dt && g.phase === 'day' && n++ < 400) { C.tick(g); acc -= B.dt; }
+      if (typeof SFX !== 'undefined' && meSt) {
+        if (meSt.sat > sat0) SFX.kill();
+        if (meSt.comp > comp0) SFX.leak();
+      }
       updateDayStats();
       if (g.phase !== 'day') { saveSafe(); onPhase(); renderPanel(); }
     }
@@ -405,6 +494,8 @@
     auto() { if (g.phase === 'morning' && mode === 'bot') { C.botMorning(g, 0, 'balanced'); renderPanel(); } },
     day: () => g.day,
     phase: () => g.phase,
+    preview: () => previewType,
+    botStyle: () => botStyle,
     shops: () => g.sides[0].shops.map(s => ({ col: s.col, side: s.side, row: s.row, up: s.up })),
   };
   start();

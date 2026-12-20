@@ -1,4 +1,4 @@
-// Отрисовка поля, башен, врагов, Короля и иконок на canvas.
+// Отрисовка поля, башен, врагов, Короля, снарядов и иконок на canvas.
 const Render = (function () {
   'use strict';
   const C = Core, B = C.BAL;
@@ -10,17 +10,35 @@ const Render = (function () {
   const BC = { goblin: '#5a8f24', wolf: '#7d7468', berserk: '#a8582a', shaman: '#3f6b5e', knight: '#8c96a3', warlock: '#5b2c91', ghost: '#bfe3f5', golem: '#7a7062', boss: '#5e7a4a' };
   const SIDEC = ['#2e5aa8', '#b8322a'];
   const SIZE = { goblin: 0.15, wolf: 0.15, berserk: 0.18, shaman: 0.17, knight: 0.19, warlock: 0.19, ghost: 0.17, golem: 0.27, boss: 0.31 };
+  const FIRE_CD = { crossbow: 0.42, catapult: 0.95, mage: 0.58, frost: 0.65, stone: 0.72 };
   const fmt = n => Math.floor(n + 1e-6);
 
   const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
-  let cv = null, cx = null, getState = () => ({ g: null, view: 'mine', sel: null });
+  let cv = null, cx = null, getState = () => ({ g: null, view: 'mine', sel: null, previewType: null, speed: 1, paused: false });
   const ICONS = {};
+
+  // Визуальное состояние анимации башен, летящих снарядов и вспышек (не влияет на src/core.js)
+  const aims = new Map();
+  let projs = [];
+  let bursts = [];
+  let lastNow = 0;
+  let lastDayTime = -1;
+  let lastDayNum = -1;
+  let lastPhase = null;
+  let lastGameRef = null;
+
+  function clearVfx() {
+    aims.clear();
+    projs = [];
+    bursts = [];
+  }
 
   function init(canvas, stateFn) {
     cv = canvas;
     cx = cv.getContext('2d');
     if (typeof stateFn === 'function') getState = stateFn;
+    clearVfx();
   }
 
   // ------------------------------------------------------------ геометрия поля
@@ -53,64 +71,282 @@ const Render = (function () {
   }
   function buyerXY(R, b) { const j = ((b.id * 7) % 3 - 1) * R.cs * 0.2; return { x: R.ox + R.cs * 2.5 + j, y: R.top + b.x * R.cs }; }
 
-  // ------------------------------------------------------------ рисование
+  // Нормализованные координаты (в клетках от R.ox, R.top) для независимости снарядов от поворота/ресайза
+  const shopGridXY = sh => ({ x: colIdx(sh.side, sh.row) + 0.5, y: sh.col + 0.5 });
+  const buyerGridXY = b => ({ x: 2.5 + ((b.id * 7) % 3 - 1) * 0.2, y: b.x });
+
+  // ------------------------------------------------------------ рисование примитивов
   function poly(pts, fill, stroke, lw) { cx.beginPath(); pts.forEach((p, i) => i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1])); cx.closePath(); if (fill) { cx.fillStyle = fill; cx.fill(); } if (stroke) { cx.strokeStyle = stroke; cx.lineWidth = lw || 1; cx.stroke(); } }
   function rr(x, y, w, h, r, fill, stroke, lw) { cx.beginPath(); cx.roundRect(x, y, w, h, r); if (fill) { cx.fillStyle = fill; cx.fill(); } if (stroke) { cx.strokeStyle = stroke; cx.lineWidth = lw || 1; cx.stroke(); } }
   function ell(x, y, rx, ry, fill, stroke, lw) { cx.beginPath(); cx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); if (fill) { cx.fillStyle = fill; cx.fill(); } if (stroke) { cx.strokeStyle = stroke; cx.lineWidth = lw || 1; cx.stroke(); } }
   function shade(hex, f) { const n = parseInt(hex.slice(1), 16); let r = n >> 16, gg = (n >> 8) & 255, b = n & 255; const m = v => Math.max(0, Math.min(255, Math.round(f > 0 ? v + (255 - v) * f : v * (1 + f)))); return `rgb(${m(r)},${m(gg)},${m(b)})`; }
+  function hash01(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453123; return x - Math.floor(x); }
+  function angleLerp(cur, target, t) {
+    let diff = (target - cur + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+    return cur + diff * Math.min(1, t);
+  }
 
-  function drawShop(R, sh, live, ico, rm) {
+  // Какие башни попадают под ауру знамён (та же метрика расстояния, что и в Core.Street)
+  function auraBuffSet(side, extraBanner) {
+    const banners = [];
+    for (const sh of side.shops) {
+      if (sh.type === 'banner') {
+        const st = C.stats(sh.type, sh.up), p = C.cellPos(sh.col, sh.row);
+        banners.push({ x: p.x, lat: sh.side * p.d, r: st.aura.r });
+      }
+    }
+    if (extraBanner) {
+      const st = C.stats('banner', false), p = C.cellPos(extraBanner.col, extraBanner.row);
+      banners.push({ x: p.x, lat: extraBanner.side * p.d, r: st.aura.r });
+    }
+    const set = new Set();
+    if (!banners.length) return set;
+    for (const sh of side.shops) {
+      if (sh.type === 'banner') continue;
+      const p = C.cellPos(sh.col, sh.row), lat = sh.side * p.d;
+      for (const a of banners) {
+        if (Math.hypot(a.x - p.x, a.lat - lat) <= a.r + 1e-6) { set.add(sh.id); break; }
+      }
+    }
+    return set;
+  }
+
+  function makeLightningPts(x0, y0, x1, y1, seed) {
+    const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy) || 0.001;
+    const nx = -dy / len, ny = dx / len;
+    const segs = Math.max(3, Math.min(7, Math.round(len * 2.2)));
+    const pts = [[x0, y0]];
+    for (let i = 1; i < segs; i++) {
+      const t = i / segs;
+      const off = (hash01(seed * 17.3 + i * 3.1) - 0.5) * 0.34;
+      pts.push([x0 + dx * t + nx * off, y0 + dy * t + ny * off]);
+    }
+    pts.push([x1, y1]);
+    return pts;
+  }
+
+  // ------------------------------------------------------------ башни (вид строго сверху)
+  function drawShop(R, sh, live, ico, rm, aim, opts) {
+    opts = opts || {};
     const br = sh.up ? sh.up[0] : null, lv = C.level(sh.up);
     const { x, y } = cellXY(R, sh.col, sh.side, sh.row), s = R.cs, col = SC[sh.type], r = s * 0.42;
     const oct = (rad, rot) => Array.from({ length: 8 }, (_, i) => [x + rad * Math.cos(i * Math.PI / 4 + rot), y + rad * Math.sin(i * Math.PI / 4 + rot)]);
-    if (sh.type === 'banner') { // знамя: древко с полотнищем и мягкий круг ауры
+    const defaultAngle = ico ? -Math.PI / 2 : (sh.side > 0 ? Math.PI : 0);
+    const angle = aim ? aim.angle : defaultAngle;
+    const recoil = (aim && !rm && !ico) ? aim.recoil * s * 0.085 : 0;
+
+    if (sh.type === 'banner') { // знамя: каменный постамент, древко, волнующееся полотнище и круг ауры
       const st = C.stats(sh.type, sh.up);
-      if (!ico) {
-        cx.beginPath(); cx.arc(x, y, st.aura.r * s, 0, Math.PI * 2); cx.fillStyle = '#f0bd2e14'; cx.fill();
-        cx.setLineDash([s * 0.1, s * 0.12]); cx.strokeStyle = '#f0bd2e66'; cx.lineWidth = 1.5; cx.stroke(); cx.setLineDash([]);
+      if (!ico && !opts.skipAura) {
+        cx.beginPath(); cx.arc(x, y, st.aura.r * s, 0, Math.PI * 2);
+        cx.fillStyle = opts.selected ? '#f4c55326' : '#f0bd2e14'; cx.fill();
+        cx.setLineDash([s * 0.1, s * 0.11]);
+        cx.strokeStyle = opts.selected ? '#f4c553cc' : '#f0bd2e66';
+        cx.lineWidth = opts.selected ? 2.2 : 1.5;
+        cx.stroke(); cx.setLineDash([]);
       }
-      poly(oct(r * 0.55, Math.PI / 8).map(p => [p[0] + s * 0.04, p[1] + s * 0.06]), '#00000033');
-      poly(oct(r * 0.55, Math.PI / 8), '#c4bcab', '#6a6253', Math.max(1, s * 0.03));
-      const wave = rm ? 0 : Math.sin(performance.now() / 260 + sh.col) * s * 0.04;
-      cx.strokeStyle = '#4a3a1a'; cx.lineWidth = Math.max(2, s * 0.06); cx.beginPath(); cx.moveTo(x - s * 0.1, y + s * 0.18); cx.lineTo(x - s * 0.1, y - s * 0.42); cx.stroke();
+      // Тень и восьмигранный постамент
+      poly(oct(r * 0.62, Math.PI / 8).map(p => [p[0] + s * 0.04, p[1] + s * 0.06]), '#00000038');
+      poly(oct(r * 0.62, Math.PI / 8), '#c7beac', '#655c4e', Math.max(1, s * 0.032));
+      poly(oct(r * 0.44, Math.PI / 8), '#aba18d', '#7c7261', 1);
+      ell(x, y, r * 0.16, r * 0.16, '#8f846f');
+      // Древко с навершием
+      const wave = rm ? 0 : Math.sin(performance.now() / 240 + sh.col * 1.1) * s * 0.045;
+      const poleX = x - s * 0.1;
+      cx.strokeStyle = '#4a3518'; cx.lineWidth = Math.max(2, s * 0.062); cx.lineCap = 'round';
+      cx.beginPath(); cx.moveTo(poleX, y + s * 0.2); cx.lineTo(poleX, y - s * 0.41); cx.stroke();
+      ell(poleX, y - s * 0.43, Math.max(2, s * 0.065), Math.max(2, s * 0.065), '#f5cb4d', '#7d5608', 1);
+      // Полотнище
       const fc = br === 'a' ? '#c8352a' : br === 'b' ? '#2e7fc4' : col;
-      poly([[x - s * 0.08, y - s * 0.4], [x + s * 0.36, y - s * 0.33 + wave], [x + s * 0.3, y - s * 0.12 + wave], [x - s * 0.08, y - s * 0.06]], fc, shade(fc, -0.4), 1.5);
-      poly([[x + s * 0.11, y - s * 0.3 + wave / 2], [x + s * 0.17, y - s * 0.22 + wave / 2], [x + s * 0.11, y - s * 0.14 + wave / 2], [x + s * 0.05, y - s * 0.22 + wave / 2]], '#fff3c4');
+      poly([
+        [poleX + s * 0.02, y - s * 0.39],
+        [x + s * 0.37, y - s * 0.33 + wave],
+        [x + s * 0.27, y - s * 0.21 + wave * 0.7],
+        [x + s * 0.34, y - s * 0.09 + wave],
+        [poleX + s * 0.02, y - s * 0.06],
+      ], fc, shade(fc, -0.42), 1.4);
+      // Золотой ромб-эмблема
+      poly([
+        [x + s * 0.11, y - s * 0.31 + wave * 0.45],
+        [x + s * 0.18, y - s * 0.22 + wave * 0.45],
+        [x + s * 0.11, y - s * 0.13 + wave * 0.45],
+        [x + s * 0.04, y - s * 0.22 + wave * 0.45],
+      ], '#fff3c4', shade('#f0bd2e', -0.25), 0.9);
+      if (sh.up) {
+        const uc = br === 'a' ? '#f0bd2e' : '#5ad1ff';
+        poly(oct(r * 0.68, Math.PI / 8), null, uc, Math.max(1.8, s * 0.05));
+        if (lv === 3) {
+          poly(oct(r * 0.8, Math.PI / 8), null, uc, Math.max(1.3, s * 0.032));
+          const sx = x - r * 0.72, sy = y - r * 0.76, sr = s * 0.13;
+          poly(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5, rr2 = i % 2 ? sr * 0.45 : sr; return [sx + rr2 * Math.cos(a), sy + rr2 * Math.sin(a)]; }), '#fff3a8', '#8a6a10', 1.1);
+        }
+      }
       return;
     }
-    // тень, каменное основание, зубцы
-    poly(oct(r, Math.PI / 8).map(p => [p[0] + s * 0.05, p[1] + s * 0.07]), '#00000033');
-    poly(oct(r, Math.PI / 8), '#c4bcab', '#6a6253', Math.max(1, s * 0.035));
-    poly(oct(r * 0.86, Math.PI / 8), '#a9a08e');
-    for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, px = x + r * 0.93 * Math.cos(a), py = y + r * 0.93 * Math.sin(a); cx.fillStyle = '#ddd5c4'; cx.fillRect(px - s * 0.045, py - s * 0.045, s * 0.09, s * 0.09); }
-    // граненая крыша цвета башни
-    const roof = oct(r * 0.68, 0);
-    for (let i = 0; i < 8; i++) poly([[x, y], roof[i], roof[(i + 1) % 8]], i % 2 ? shade(col, -0.18) : i % 4 === 0 ? shade(col, 0.18) : col);
+
+    // Тень, каменное восьмигранное основание, внутренний обод и зубцы
+    poly(oct(r, Math.PI / 8).map(p => [p[0] + s * 0.045, p[1] + s * 0.068]), '#00000038');
+    poly(oct(r, Math.PI / 8), '#c7beac', '#5e5648', Math.max(1, s * 0.036));
+    poly(oct(r * 0.87, Math.PI / 8), '#a99f8c', '#887f6e', 1);
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4, px = x + r * 0.92 * Math.cos(a), py = y + r * 0.92 * Math.sin(a);
+      rr(px - s * 0.046, py - s * 0.046, s * 0.092, s * 0.092, s * 0.015, i % 2 ? '#e3dccb' : '#d5ccba', '#706758', 0.8);
+    }
+
+    // Гранёная крыша/площадка цвета башни (немного насыщеннее на 2–3 уровне)
+    const roofBase = lv === 3 ? shade(col, 0.1) : lv === 2 ? shade(col, 0.04) : col;
+    const roof = oct(r * 0.69, 0);
+    for (let i = 0; i < 8; i++) {
+      poly([[x, y], roof[i], roof[(i + 1) % 8]], i % 2 ? shade(roofBase, -0.2) : i % 4 === 0 ? shade(roofBase, 0.2) : roofBase);
+    }
+    poly(roof, null, shade(roofBase, -0.45), Math.max(1, s * 0.024));
+
     const k = s * 0.12;
-    cx.save(); cx.translate(x, y); cx.lineCap = 'round'; cx.lineJoin = 'round';
-    const lw = Math.max(1.5, s * 0.045), light = '#fff6dc';
-    if (sh.type === 'crossbow') { // арбалет: лук на станине и тяжёлый болт
-      cx.strokeStyle = '#3a2a1a'; cx.lineWidth = lw * 1.6; cx.beginPath(); cx.moveTo(0, k * 1.2); cx.lineTo(0, -k * 0.9); cx.stroke();
-      cx.strokeStyle = light; cx.lineWidth = lw * 1.2; cx.beginPath(); cx.arc(0, k * 0.35, k * 1.15, Math.PI * 1.12, Math.PI * 1.88); cx.stroke();
-      cx.strokeStyle = '#cfd6db'; cx.lineWidth = lw; cx.beginPath(); cx.moveTo(0, k * 0.9); cx.lineTo(0, -k * 1.3); cx.stroke();
-      poly([[0, -k * 1.5], [-k * 0.38, -k * 0.95], [k * 0.38, -k * 0.95]], '#cfd6db', '#4a555c', 1); }
-    if (sh.type === 'frost') { // снежинка
-      cx.strokeStyle = '#ffffff'; cx.lineWidth = lw;
-      for (let a = 0; a < 6; a++) { const an = a * Math.PI / 3, ex = Math.cos(an) * k * 1.1, ey = Math.sin(an) * k * 1.1;
-        cx.beginPath(); cx.moveTo(0, 0); cx.lineTo(ex, ey); cx.stroke();
-        cx.beginPath(); cx.moveTo(ex * 0.6, ey * 0.6); cx.lineTo(ex * 0.6 + Math.cos(an + 0.8) * k * 0.35, ey * 0.6 + Math.sin(an + 0.8) * k * 0.35); cx.stroke();
-        cx.beginPath(); cx.moveTo(ex * 0.6, ey * 0.6); cx.lineTo(ex * 0.6 + Math.cos(an - 0.8) * k * 0.35, ey * 0.6 + Math.sin(an - 0.8) * k * 0.35); cx.stroke(); }
-      if (br === 'b') { cx.beginPath(); cx.arc(0, 0, k * 1.3, 0, Math.PI * 2); cx.strokeStyle = '#dff4ff99'; cx.stroke(); } }
-    if (sh.type === 'catapult') { cx.strokeStyle = '#6b4a24'; cx.lineWidth = lw * 1.4; cx.beginPath(); cx.moveTo(-k * 0.9, k * 0.7); cx.lineTo(k * 0.6, -k * 0.7); cx.stroke(); cx.beginPath(); cx.arc(k * 0.7, -k * 0.8, k * 0.45, 0, Math.PI * 2); cx.fillStyle = br === 'a' ? '#ff8a2a' : '#4a4a4a'; cx.fill(); }
-    if (sh.type === 'stone') { poly([[-k, k * 0.2], [-k * 0.5, -k * 0.8], [k * 0.4, -k * 0.95], [k * 1.0, -k * 0.1], [k * 0.6, k * 0.8], [-k * 0.5, k * 0.85]], '#8d8678', '#3f3a33', 1.2); poly([[-k * 0.5, -k * 0.8], [k * 0.4, -k * 0.95], [k * 0.1, -k * 0.1]], '#b0a898'); }
-    if (sh.type === 'mage') { const gr = cx.createRadialGradient(0, 0, 0, 0, 0, k * 1.1); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.45, br === 'a' ? '#ffc38a' : br === 'b' ? '#bfe0ff' : '#d6b8ff'); gr.addColorStop(1, '#d6b8ff00'); cx.fillStyle = gr; cx.beginPath(); cx.arc(0, 0, k * 1.1, 0, Math.PI * 2); cx.fill(); }
+    const lw = Math.max(1.4, s * 0.042);
+
+    cx.save();
+    cx.translate(x, y);
+    cx.lineCap = 'round';
+    cx.lineJoin = 'round';
+
+    if (sh.type === 'crossbow') { // арбалет: поворотная деревянная станина, плечи, тетива и болт на рельсе
+      cx.rotate(angle + Math.PI / 2);
+      cx.translate(0, recoil);
+      // Круглое основание турели
+      ell(0, 0, k * 1.15, k * 1.15, '#59412b', '#2b1e12', 1.2);
+      // Ложа и направляющий жёлоб
+      rr(-k * 0.34, -k * 1.1, k * 0.68, k * 2.25, k * 0.18, '#735032', '#2e1f12', 1.2);
+      cx.strokeStyle = '#382515'; cx.lineWidth = lw * 0.7;
+      cx.beginPath(); cx.moveTo(0, -k * 1.0); cx.lineTo(0, k * 0.9); cx.stroke();
+      // Плечи лука и тетива
+      const bowCol = br === 'a' ? '#ffd978' : br === 'b' ? '#7ce2ff' : '#efe3c6';
+      cx.strokeStyle = '#402c1b'; cx.lineWidth = lw * 1.35;
+      cx.beginPath(); cx.arc(0, k * 0.35, k * 1.48, Math.PI * 1.16, Math.PI * 1.84); cx.stroke();
+      cx.strokeStyle = bowCol; cx.lineWidth = lw * 0.78;
+      cx.beginPath(); cx.arc(0, k * 0.35, k * 1.48, Math.PI * 1.18, Math.PI * 1.82); cx.stroke();
+      const bxL = Math.cos(Math.PI * 1.18) * k * 1.48, byL = k * 0.35 + Math.sin(Math.PI * 1.18) * k * 1.48;
+      const bxR = Math.cos(Math.PI * 1.82) * k * 1.48, byR = k * 0.35 + Math.sin(Math.PI * 1.82) * k * 1.48;
+      cx.strokeStyle = '#fff8ea'; cx.lineWidth = Math.max(1, s * 0.02);
+      cx.beginPath(); cx.moveTo(bxL, byL); cx.lineTo(0, k * 0.62); cx.lineTo(bxR, byR); cx.stroke();
+      // Болт со стальным наконечником
+      cx.strokeStyle = '#e6ecef'; cx.lineWidth = lw * 0.75;
+      cx.beginPath(); cx.moveTo(0, k * 0.68); cx.lineTo(0, -k * 1.25); cx.stroke();
+      poly([[0, -k * 1.72], [-k * 0.42, -k * 1.02], [k * 0.42, -k * 1.02]], br === 'a' ? '#ffd978' : br === 'b' ? '#7fe8ff' : '#dce3e8', '#334047', 1);
+      if (lv >= 2) ell(0, k * 0.05, k * 0.24, k * 0.24, br === 'a' ? '#f0bd2e' : '#5ad1ff', '#2b1e12', 0.8);
+    } else if (sh.type === 'catapult') { // катапульта: деревянная рама, поворотный рычаг и ядро
+      cx.rotate(angle + Math.PI / 2);
+      cx.translate(0, recoil);
+      // Деревянные направляющие
+      rr(-k * 1.18, -k * 1.05, k * 2.36, k * 2.1, k * 0.22, '#694524', '#2e1d0d', 1.2);
+      rr(-k * 0.82, -k * 0.9, k * 0.32, k * 1.8, k * 0.08, '#936236', '#3a2410', 0.9);
+      rr(k * 0.5, -k * 0.9, k * 0.32, k * 1.8, k * 0.08, '#936236', '#3a2410', 0.9);
+      // Поперечина
+      rr(-k * 1.05, -k * 0.16, k * 2.1, k * 0.36, k * 0.1, '#4f3319', '#24160a', 0.9);
+      // Метательный рычаг
+      cx.strokeStyle = '#3b2410'; cx.lineWidth = lw * 1.75;
+      cx.beginPath(); cx.moveTo(0, k * 1.05); cx.lineTo(0, -k * 0.88); cx.stroke();
+      cx.strokeStyle = '#b47b43'; cx.lineWidth = lw * 0.9;
+      cx.beginPath(); cx.moveTo(0, k * 0.96); cx.lineTo(0, -k * 0.8); cx.stroke();
+      // Чаша / снаряд (огненный шар для ветки a, тяжёлое ядро для b/базы)
+      const rockR = lv === 3 && br === 'b' ? k * 0.62 : k * 0.5;
+      ell(0, -k * 0.9, rockR * 1.16, rockR * 1.16, '#4d3218', '#261708', 1);
+      if (br === 'a') {
+        const gr = cx.createRadialGradient(0, -k * 0.92, 0, 0, -k * 0.92, rockR * 1.25);
+        gr.addColorStop(0, '#fff7a8');
+        gr.addColorStop(0.5, '#ff8b22');
+        gr.addColorStop(1, '#c8341200');
+        cx.fillStyle = gr;
+        cx.beginPath(); cx.arc(0, -k * 0.92, rockR * 1.25, 0, Math.PI * 2); cx.fill();
+        ell(0, -k * 0.9, rockR * 0.78, rockR * 0.78, '#ff771c', '#7a220a', 0.9);
+        ell(-rockR * 0.16, -k * 1.0, rockR * 0.32, rockR * 0.32, '#fff09c');
+      } else {
+        ell(0, -k * 0.9, rockR * 0.92, rockR * 0.92, br === 'b' ? '#3d4147' : '#575757', '#1f1f1f', 1.1);
+        ell(-rockR * 0.25, -k * 1.05, rockR * 0.28, rockR * 0.22, '#9aa2ab');
+      }
+    } else if (sh.type === 'stone') { // молот: тяжёлый резной рунический молот по площади
+      const pulse = (!rm && !ico && live) ? Math.sin(performance.now() / 320 + sh.id) * 0.04 : 0;
+      cx.scale(1 + pulse, 1 + pulse);
+      // Резное кольцо удара
+      const runeCol = br === 'b' ? '#ffe07a' : br === 'a' ? '#f2c179' : '#d6c5a3';
+      ell(0, 0, k * 1.48, k * 1.48, null, lv >= 2 ? runeCol + 'cc' : '#4a3d2d88', lv === 3 ? 2 : 1.2);
+      // Массивная плита молота
+      poly([
+        [-k * 1.08, k * 0.18], [-k * 0.62, -k * 0.92], [k * 0.56, -k * 1.02],
+        [k * 1.12, -k * 0.1], [k * 0.68, k * 0.94], [-k * 0.6, k * 0.96],
+      ], '#8c8376', '#332d25', 1.4);
+      // Грани
+      poly([[-k * 0.62, -k * 0.92], [k * 0.56, -k * 1.02], [k * 0.18, -k * 0.12], [-k * 0.5, -k * 0.15]], '#bdb4a4');
+      poly([[k * 0.56, -k * 1.02], [k * 1.12, -k * 0.1], [k * 0.68, k * 0.94], [k * 0.18, -k * 0.12]], '#6d6558');
+      // Руна-трещина в центре
+      cx.strokeStyle = lv >= 2 ? runeCol : '#493c2c';
+      cx.lineWidth = Math.max(1.2, s * 0.035);
+      cx.beginPath();
+      cx.moveTo(0, -k * 0.7); cx.lineTo(0, k * 0.7);
+      cx.moveTo(-k * 0.55, 0); cx.lineTo(k * 0.55, 0);
+      cx.stroke();
+      ell(0, 0, k * 0.28, k * 0.28, br === 'b' ? '#fff09c' : br === 'a' ? '#f5b858' : '#b7ad9c', '#3b3328', 1);
+    } else if (sh.type === 'mage') { // маг: кристальный шпиль со светящимся ядром
+      const coreCol = br === 'a' ? '#ff9d3b' : br === 'b' ? '#5edcff' : '#b57cff';
+      const glowCol = br === 'a' ? '#ffb866' : br === 'b' ? '#8ce8ff' : '#d2a8ff';
+      cx.rotate(angle + Math.PI / 2);
+      // Кристаллические зубцы вокруг ядра
+      for (let i = 0; i < 4; i++) {
+        const a = i * Math.PI / 2 + Math.PI / 4;
+        const px = Math.cos(a) * k * 1.2, py = Math.sin(a) * k * 1.2;
+        poly([
+          [px, py],
+          [Math.cos(a - 0.36) * k * 0.62, Math.sin(a - 0.36) * k * 0.62],
+          [Math.cos(a + 0.36) * k * 0.62, Math.sin(a + 0.36) * k * 0.62],
+        ], shade(coreCol, -0.25), '#251436', 0.9);
+      }
+      // Направленный передний кристалл-фокус
+      poly([[0, -k * 1.55], [-k * 0.38, -k * 0.5], [k * 0.38, -k * 0.5]], glowCol, '#2e1844', 1);
+      // Свечение ядра
+      const gr = cx.createRadialGradient(0, 0, 0, 0, 0, k * 1.32);
+      gr.addColorStop(0, '#ffffff');
+      gr.addColorStop(0.42, glowCol);
+      gr.addColorStop(1, coreCol + '00');
+      cx.fillStyle = gr;
+      cx.beginPath(); cx.arc(0, 0, k * 1.32, 0, Math.PI * 2); cx.fill();
+      // Внутренняя гранёная сфера
+      poly([[0, -k * 0.68], [k * 0.56, 0], [0, k * 0.68], [-k * 0.56, 0]], coreCol, '#ffffffaa', 1);
+      ell(0, 0, k * 0.25, k * 0.25, '#ffffff');
+      if (!rm && !ico) {
+        const orbA = performance.now() / 420 + sh.id;
+        ell(Math.cos(orbA) * k * 1.05, Math.sin(orbA) * k * 1.05, k * 0.17, k * 0.17, '#ffffff');
+      }
+    } else if (sh.type === 'frost') { // снежная башня: гранёный ледяной кристалл-звезда
+      if (!ico) cx.rotate(angle + Math.PI / 2);
+      // Грани ледяной глыбы
+      for (let i = 0; i < 6; i++) {
+        const an = i * Math.PI / 3;
+        poly([
+          [0, 0],
+          [Math.cos(an - 0.26) * k * 0.62, Math.sin(an - 0.26) * k * 0.62],
+          [Math.cos(an) * k * 1.35, Math.sin(an) * k * 1.35],
+          [Math.cos(an + 0.26) * k * 0.62, Math.sin(an + 0.26) * k * 0.62],
+        ], i % 2 ? '#a8e2ff' : '#dff5ff', '#3278a3', 0.9);
+      }
+      cx.strokeStyle = '#ffffff'; cx.lineWidth = lw * 0.72;
+      for (let a = 0; a < 6; a++) {
+        const an = a * Math.PI / 3;
+        cx.beginPath(); cx.moveTo(0, 0); cx.lineTo(Math.cos(an) * k * 1.15, Math.sin(an) * k * 1.15); cx.stroke();
+      }
+      ell(0, 0, k * 0.34, k * 0.34, '#ffffff', '#7bcdf5', 1);
+      if (br === 'b') {
+        cx.beginPath(); cx.arc(0, 0, k * 1.48, 0, Math.PI * 2);
+        cx.strokeStyle = '#e5f8ffcc'; cx.lineWidth = 1.6; cx.stroke();
+      }
+    }
     cx.restore();
-    if (sh.up) { // улучшена: кольцо и флажок цвета ветки; на 3 уровне двойное кольцо и звезда
+
+    // Кольца улучшений: уровень 2 — кольцо и флажок; уровень 3 — двойное кольцо и звезда
+    if (sh.up) {
       const uc = br === 'a' ? '#f0bd2e' : '#5ad1ff';
-      poly(oct(r + s * 0.05, Math.PI / 8), null, uc, Math.max(2, s * 0.06));
+      poly(oct(r + s * 0.05, Math.PI / 8), null, uc, Math.max(2, s * 0.058));
       if (lv === 3) {
-        poly(oct(r + s * 0.13, Math.PI / 8), null, uc, Math.max(1.5, s * 0.035));
-        const sx = x - r * 0.75, sy = y - r * 0.8, sr = s * 0.14;
+        poly(oct(r + s * 0.125, Math.PI / 8), null, uc, Math.max(1.5, s * 0.034));
+        const sx = x - r * 0.74, sy = y - r * 0.78, sr = s * 0.14;
         poly(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5, rr2 = i % 2 ? sr * 0.45 : sr; return [sx + rr2 * Math.cos(a), sy + rr2 * Math.sin(a)]; }), '#fff3a8', '#8a6a10', 1.2);
       }
       cx.strokeStyle = '#4a3a1a'; cx.lineWidth = 1.5; cx.beginPath(); cx.moveTo(x + r * 0.7, y - r * 0.2); cx.lineTo(x + r * 0.7, y - r * 1.05); cx.stroke();
@@ -118,91 +354,398 @@ const Render = (function () {
     }
   }
 
-  function drawStreet(R, now, state, rm) {
-    const { g, sel } = state;
+  // ------------------------------------------------------------ поле, дорога, северные врата
+  function drawStreet(R, now, state, rm, dtSim) {
+    const { g, sel, previewType } = state;
     const s = R.cs, si = R.si, side = g.sides[si], W = s * 5, mine = si === 0;
-    // трава
-    rr(R.ox - s * 0.12, R.oy - s * 0.05, W + s * 0.24, s * (R.units + 0.05), s * 0.25, '#6f9a4a');
-    cx.fillStyle = '#5f8a3e';
-    for (let i = 0; i < 26; i++) { const px = R.ox + ((i * 37) % 50) / 10 * s, py = R.oy + ((i * 53) % 121) / 10 * s; cx.beginPath(); cx.arc(px, py, s * 0.06, 0, Math.PI * 2); cx.fill(); }
-    // вход
-    const ec = SIDEC[si];
-    rr(R.ox + s * 1.55, R.oy + s * 0.08, s * 1.9, s * 0.62, s * 0.3, ec);
-    cx.fillStyle = '#fff'; cx.font = `700 ${Math.max(10, s * 0.3)}px Rubik`; cx.textAlign = 'center'; cx.textBaseline = 'middle';
-    if (!R.hor) T(R, mine ? 'Ваше поле' : 'Соперник', R.ox + s * 2.5, R.oy + s * 0.4);
-    else poly([[R.ox + s * 2.25, R.oy + s * 0.25], [R.ox + s * 2.75, R.oy + s * 0.25], [R.ox + s * 2.5, R.oy + s * 0.6]], '#fff');
-    // клетки и дорога
-    for (let c = 0; c < 10; c++) for (let k = 0; k < 5; k++) {
-      const x = R.ox + k * s, y = R.top + c * s;
-      if (k === 2) { cx.fillStyle = (c % 2) ? '#c9a46c' : '#d2ae76'; cx.fillRect(x, y, s, s); continue; }
-      const near = k === 1 || k === 3;
-      rr(x + s * 0.06, y + s * 0.06, s * 0.88, s * 0.88, s * 0.1, near ? '#a3c776' : '#94ba68', '#7da558', 1);
+    const padX = R.ox - s * 0.12, padY = R.oy - s * 0.05, padW = W + s * 0.24, padH = s * (R.units + 0.05);
+
+    // 1. Внешний луг с мягкой внутренней кромкой
+    rr(padX, padY, padW, padH, s * 0.26, '#679144', '#46682c', 1.5);
+    rr(padX + s * 0.07, padY + s * 0.07, padW - s * 0.14, padH - s * 0.14, s * 0.21, null, '#80aa5980', 1.2);
+
+    // Детерминированные пучки травы, цветочки и мелкие камешки вне дороги
+    for (let i = 0; i < 34; i++) {
+      const gx = hash01(i * 3.7 + 1) * 5;
+      const gy = 0.2 + hash01(i * 5.9 + 2) * (R.units - 0.5);
+      if (gy > 0.75 && gy < 10.9 && gx > 1.85 && gx < 3.15) continue;
+      const px = R.ox + gx * s, py = R.oy + gy * s;
+      const kind = i % 5;
+      if (kind < 3) {
+        cx.strokeStyle = i % 2 ? '#517633' : '#7ba655';
+        cx.lineWidth = Math.max(1, s * 0.032);
+        cx.beginPath();
+        cx.moveTo(px - s * 0.05, py + s * 0.03); cx.lineTo(px - s * 0.02, py - s * 0.06);
+        cx.moveTo(px + s * 0.01, py + s * 0.04); cx.lineTo(px + s * 0.05, py - s * 0.05);
+        cx.stroke();
+      } else if (kind === 3) {
+        const fc = ['#fff5c4', '#ffd77a', '#e8f4d4'][i % 3];
+        cx.fillStyle = fc;
+        cx.beginPath(); cx.arc(px, py, Math.max(1.2, s * 0.042), 0, Math.PI * 2); cx.fill();
+      } else {
+        ell(px, py, Math.max(1.2, s * 0.048), Math.max(1, s * 0.036), '#939b86aa');
+      }
     }
-    cx.strokeStyle = '#ffffff80'; cx.lineWidth = Math.max(1.5, s * 0.06); cx.lineCap = 'round';
-    for (let c = 1; c < 10; c += 2) { const x = R.ox + s * 2.5, y = R.top + c * s; cx.beginPath(); cx.moveTo(x - s * 0.16, y - s * 0.08); cx.lineTo(x, y + s * 0.1); cx.lineTo(x + s * 0.16, y - s * 0.08); cx.stroke(); }
-    // выделенная клетка и дальность выбранной башни
+
+    // 2. Песчаная дорога и клетки под башни с фаской
+    for (let c = 0; c < 10; c++) {
+      const ry = R.top + c * s;
+      cx.fillStyle = (c % 2) ? '#c9a46c' : '#d2ae76';
+      cx.fillRect(R.ox + 2 * s, ry, s, s);
+      // Строительные плиты слева и справа
+      for (const k of [0, 1, 3, 4]) {
+        const x = R.ox + k * s, near = k === 1 || k === 3;
+        const pad = s * 0.055, sz = s * 0.89, rad = s * 0.11;
+        // Мягкая тень снизу-справа
+        rr(x + pad + s * 0.018, ry + pad + s * 0.024, sz, sz, rad, '#425e2938');
+        // Основная площадка
+        rr(x + pad, ry + pad, sz, sz, rad, near ? '#a4c878' : '#96bc69', '#6d944a', 1);
+        // Светлый верхний-левый блик фаски
+        cx.strokeStyle = '#ffffff33'; cx.lineWidth = Math.max(1, s * 0.03);
+        cx.beginPath();
+        cx.moveTo(x + pad + rad, ry + pad + sz * 0.03);
+        cx.lineTo(x + pad + sz - rad * 0.6, ry + pad + sz * 0.03);
+        cx.moveTo(x + pad + sz * 0.03, ry + pad + rad);
+        cx.lineTo(x + pad + sz * 0.03, ry + pad + sz - rad * 0.6);
+        cx.stroke();
+      }
+    }
+
+    // Бордюрные камни вдоль обеих сторон дороги (k=2 левый и правый край)
+    for (let i = 0; i < 25; i++) {
+      const cy0 = R.top + i * (s * 0.4) + s * 0.2;
+      const rw = s * 0.075, rh = s * 0.165;
+      const cStone = i % 2 ? '#b3aba0' : '#c8c0b3';
+      ell(R.ox + 2 * s, cy0, rw, rh, cStone, '#6f6659', 0.8);
+      ell(R.ox + 3 * s, cy0, rw, rh, i % 2 ? '#c8c0b3' : '#b3aba0', '#6f6659', 0.8);
+    }
+    // Мелкие приглушённые камешки/пятнышки на песке
+    for (let i = 0; i < 20; i++) {
+      const px = R.ox + (2.14 + hash01(i * 8.1 + 7) * 0.72) * s;
+      const py = R.top + (0.18 + hash01(i * 4.3 + 5) * 9.64) * s;
+      ell(px, py, Math.max(1, s * (0.03 + hash01(i * 2.1) * 0.035)), Math.max(1, s * 0.025), i % 2 ? '#ab865066' : '#e5c69066');
+    }
+    // Стрелки направления
+    cx.strokeStyle = '#ffffff8a'; cx.lineWidth = Math.max(1.5, s * 0.056); cx.lineCap = 'round'; cx.lineJoin = 'round';
+    for (let c = 1; c < 10; c += 2) {
+      const x = R.ox + s * 2.5, y = R.top + c * s;
+      cx.beginPath(); cx.moveTo(x - s * 0.16, y - s * 0.08); cx.lineTo(x, y + s * 0.1); cx.lineTo(x + s * 0.16, y - s * 0.08); cx.stroke();
+    }
+
+    // 3. Северные врата появления врагов (R.oy .. R.top)
+    const gateY = R.oy + s * 0.08, gateH = R.top - gateY + s * 0.02;
+    // Каменные крылья стены слева и справа от дороги
+    rr(R.ox + s * 0.06, gateY + s * 0.22, s * 1.92, gateH - s * 0.2, s * 0.06, '#a9a08f', '#575043', 1.4);
+    rr(R.ox + s * 3.02, gateY + s * 0.22, s * 1.92, gateH - s * 0.2, s * 0.06, '#a9a08f', '#575043', 1.4);
+    // Зубцы на крыльях
+    for (const mx of [0.16, 0.62, 1.08, 1.54, 3.16, 3.62, 4.08, 4.54]) {
+      rr(R.ox + s * mx, gateY + s * 0.14, s * 0.26, s * 0.15, s * 0.03, '#cfc6b5', '#575043', 0.9);
+    }
+    // Арочный каменный туннель строго над дорогой (k=2)
+    rr(R.ox + s * 1.88, gateY + s * 0.1, s * 1.24, gateH - s * 0.06, s * 0.12, '#928978', '#4f483b', 1.5);
+    cx.fillStyle = '#241c15';
+    cx.beginPath();
+    cx.arc(R.ox + s * 2.5, gateY + gateH - s * 0.06, s * 0.42, Math.PI, 0, false);
+    cx.lineTo(R.ox + s * 2.92, R.top + s * 0.02);
+    cx.lineTo(R.ox + s * 2.08, R.top + s * 0.02);
+    cx.closePath();
+    cx.fill();
+    // Поперечные камни арки
+    cx.strokeStyle = '#c5bca9aa'; cx.lineWidth = Math.max(1.2, s * 0.045);
+    cx.beginPath();
+    cx.arc(R.ox + s * 2.5, gateY + gateH - s * 0.06, s * 0.44, Math.PI * 1.05, Math.PI * 1.95, false);
+    cx.stroke();
+    // Плашка команды на шапке врат
+    const ec = SIDEC[si];
+    rr(R.ox + s * 1.55, R.oy + s * 0.04, s * 1.9, s * 0.44, s * 0.22, ec, '#ffffff44', 1.2);
+    cx.fillStyle = '#fff'; cx.font = `700 ${Math.max(9, s * 0.26)}px Rubik`; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+    if (!R.hor) T(R, mine ? 'Ваше поле' : 'Соперник', R.ox + s * 2.5, R.oy + s * 0.265);
+    else poly([[R.ox + s * 2.32, R.oy + s * 0.17], [R.ox + s * 2.68, R.oy + s * 0.17], [R.ox + s * 2.5, R.oy + s * 0.37]], '#fff');
+
+    // 4. Выделенная клетка, дальность существующей башни и превью постройки
+    const selShop = mine && sel && g.phase === 'morning' ? C.shopAt(side, sel.col, sel.side, sel.row) : null;
     if (mine && sel && g.phase === 'morning') {
       const p = cellXY(R, sel.col, sel.side, sel.row);
-      rr(p.x - s * 0.47, p.y - s * 0.47, s * 0.94, s * 0.94, s * 0.1, '#ffffff55', '#1d2a14', Math.max(2, s * 0.06));
+      rr(p.x - s * 0.47, p.y - s * 0.47, s * 0.94, s * 0.94, s * 0.11, '#ffffff4d', '#1d2a14', Math.max(2, s * 0.06));
     }
-    const selShop = mine && sel && g.phase === 'morning' ? C.shopAt(side, sel.col, sel.side, sel.row) : null;
-    if (selShop && C.stats(selShop.type, selShop.up).range > 0) {
+
+    // Определение башен, усиленных знамёнами (включая превью знамени)
+    const previewBanner = mine && sel && g.phase === 'morning' && !selShop && previewType === 'banner' ? sel : null;
+    const buffedIds = auraBuffSet(side, previewBanner);
+
+    // Превью дальности/ауры для выбранной построенной башни
+    if (selShop) {
       const p = cellXY(R, selShop.col, selShop.side, selShop.row), st = C.stats(selShop.type, selShop.up);
-      cx.save(); cx.beginPath(); cx.rect(R.ox, R.top, W, s * 10); cx.clip();
-      cx.beginPath(); cx.arc(p.x, p.y, st.range * s, 0, Math.PI * 2); cx.fillStyle = '#ffffff30'; cx.fill();
-      cx.setLineDash([s * 0.12, s * 0.1]); cx.strokeStyle = '#fff'; cx.lineWidth = 2; cx.stroke(); cx.restore();
+      if (st.range > 0) {
+        cx.save(); cx.beginPath(); cx.rect(R.ox, R.top, W, s * 10); cx.clip();
+        cx.beginPath(); cx.arc(p.x, p.y, st.range * s, 0, Math.PI * 2); cx.fillStyle = '#ffffff30'; cx.fill();
+        cx.setLineDash([s * 0.12, s * 0.1]); cx.strokeStyle = '#fff'; cx.lineWidth = 2; cx.stroke(); cx.restore();
+      }
     }
+
+    // Превью ауры/дальности для будущей башни (до клика подтверждения)
+    if (mine && sel && g.phase === 'morning' && !selShop && previewType) {
+      const p = cellXY(R, sel.col, sel.side, sel.row), pst = C.stats(previewType, false);
+      if (previewType === 'banner') {
+        cx.beginPath(); cx.arc(p.x, p.y, pst.aura.r * s, 0, Math.PI * 2);
+        cx.fillStyle = '#f4c55324'; cx.fill();
+        cx.setLineDash([s * 0.11, s * 0.09]); cx.strokeStyle = '#f4c553ee'; cx.lineWidth = 2.2; cx.stroke(); cx.setLineDash([]);
+      } else if (pst.range > 0) {
+        cx.save(); cx.beginPath(); cx.rect(R.ox, R.top, W, s * 10); cx.clip();
+        cx.beginPath(); cx.arc(p.x, p.y, pst.range * s, 0, Math.PI * 2); cx.fillStyle = '#ffffff2b'; cx.fill();
+        cx.setLineDash([s * 0.12, s * 0.1]); cx.strokeStyle = '#fff'; cx.lineWidth = 2; cx.stroke(); cx.restore();
+      }
+    }
+
+    // 5. Тёплое золотистое свечение под башнями, усиленными знамёнами
+    for (const sh of side.shops) {
+      if (!buffedIds.has(sh.id)) continue;
+      const p = cellXY(R, sh.col, sh.side, sh.row);
+      cx.beginPath(); cx.arc(p.x, p.y, s * 0.48, 0, Math.PI * 2);
+      cx.fillStyle = '#f4c5532c'; cx.fill();
+      cx.strokeStyle = '#f4c553aa'; cx.lineWidth = Math.max(1.4, s * 0.042); cx.stroke();
+    }
+
     const live = g.phase === 'day' && side.street;
-    for (const sh of side.shops) drawShop(R, sh, live, false, rm);
+
+    // Обновление углов наведения и генерация снарядов/SFX для живого боя
+    if (live) {
+      for (const s2 of side.street.shops) {
+        const sh = s2.ref, t = s2.type, S = s2.st;
+        if (t === 'banner') continue;
+        const key = si + ':' + sh.id;
+        let a = aims.get(key);
+        const idleA = sh.side > 0 ? Math.PI : 0;
+        if (!a) {
+          a = { angle: idleA, recoil: 0, cd: hash01(sh.id * 11.7 + si * 3.3) * 0.18, kbSeen: null };
+          aims.set(key, a);
+        }
+        const tg = s2.targets.filter(b => b.state === 'walking');
+        const pG = shopGridXY(sh);
+        if (tg.length && !S.aoe) {
+          const qG = buyerGridXY(tg[0]);
+          const tgtA = Math.atan2(qG.y - pG.y, qG.x - pG.x);
+          a.angle = dtSim > 0 ? angleLerp(a.angle, tgtA, Math.min(1, dtSim * 14)) : (rm ? tgtA : a.angle);
+        } else if (dtSim > 0) {
+          a.angle = angleLerp(a.angle, idleA, Math.min(1, dtSim * 5));
+        }
+        if (dtSim > 0) a.recoil = Math.max(0, a.recoil - dtSim * 5.2);
+
+        // Всплеск отбрасывания громового молота
+        if (s2.kbAt != null && s2.kbAt !== a.kbSeen) {
+          a.kbSeen = s2.kbAt;
+          if (!rm) bursts.push({ si, kind: 'kb', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: 0.42 });
+        }
+
+        // Выпуск визуального снаряда/импульса по кулдауну
+        if (dtSim > 0 && tg.length) {
+          a.cd -= dtSim;
+          if (a.cd <= 0) {
+            a.cd = FIRE_CD[t] || 0.6;
+            a.recoil = 1;
+            if (si === 0 && typeof SFX !== 'undefined') SFX.shoot(t);
+            const br = (sh.up || '')[0] || null;
+            if (!rm) {
+              const q0 = buyerGridXY(tg[0]);
+              if (S.aoe) {
+                bursts.push({ si, kind: t === 'frost' ? 'frostRing' : 'slam', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: t === 'frost' ? 0.55 : 0.4 });
+              } else if (t === 'crossbow') {
+                const dur = Math.max(0.11, Math.min(0.24, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.055));
+                projs.push({ si, kind: 'bolt', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br, lineLen: S.line ? S.line.len : 0 });
+              } else if (t === 'catapult') {
+                const dur = Math.max(0.32, Math.min(0.55, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.14));
+                projs.push({ si, kind: 'rock', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br, splashR: S.splash ? S.splash.r : 0.9 });
+              } else if (t === 'mage' && S.chain) {
+                const ptsList = [];
+                let fx = pG.x, fy = pG.y;
+                tg.forEach((b, idx) => {
+                  const qb = buyerGridXY(b);
+                  ptsList.push(makeLightningPts(fx, fy, qb.x, qb.y, now * 0.013 + sh.id * 7 + idx * 19));
+                  fx = qb.x; fy = qb.y;
+                });
+                bursts.push({ si, kind: 'chain', segs: ptsList, t: 0, dur: 0.24 });
+              } else if (t === 'mage') {
+                const dur = Math.max(0.16, Math.min(0.3, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.095));
+                projs.push({ si, kind: 'orb', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br, splashR: S.splash ? S.splash.r : 0 });
+              } else if (t === 'frost') {
+                const dur = Math.max(0.16, Math.min(0.3, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.09));
+                projs.push({ si, kind: 'shard', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br });
+              } else if (t === 'stone') {
+                bursts.push({ si, kind: 'slam', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: 0.38 });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 6. Отрисовка всех башен
+    for (const sh of side.shops) {
+      const aim = live ? aims.get(si + ':' + sh.id) : null;
+      const isSelBanner = selShop && selShop.id === sh.id && sh.type === 'banner';
+      drawShop(R, sh, live, false, rm, aim, { selected: isSelBanner });
+    }
+
+    // Призрак будущей башни на выбранной клетке
+    if (mine && sel && g.phase === 'morning' && !selShop && previewType) {
+      cx.save();
+      cx.globalAlpha = 0.72;
+      drawShop(R, { type: previewType, up: false, col: sel.col, side: sel.side, row: sel.row }, false, false, true, null, { skipAura: true });
+      cx.restore();
+    }
+
     drawCouncil(R, side, si, g);
     if (!live) return;
+
     const st = side.street;
     for (const b of st.active) drawBuyer(R, b, now, false, rm);
-    // выстрелы: у каждого типа атаки свой
-    cx.lineCap = 'round';
-    for (const s2 of st.shops) {
-      const tg = s2.targets.filter(b => b.state === 'walking');
-      if (!tg.length) continue;
-      const p = cellXY(R, s2.ref.col, s2.ref.side, s2.ref.row), t = s2.type, S = s2.st;
-      if (S.aoe) { // волна удара по площади: молот — каменная, снежная башня — ледяная
-        const rg = s2.range;
-        if (rm) {
-          cx.beginPath(); cx.arc(p.x, p.y, rg * s, 0, Math.PI * 2);
+
+    // 7. Визуальные выстрелы / снаряды / вспышки
+    cx.lineCap = 'round'; cx.lineJoin = 'round';
+    if (rm) {
+      // Режим prefers-reduced-motion: спокойные статичные линии и круги без мерцания
+      for (const s2 of st.shops) {
+        const tg = s2.targets.filter(b => b.state === 'walking');
+        if (!tg.length) continue;
+        const p = cellXY(R, s2.ref.col, s2.ref.side, s2.ref.row), t = s2.type, S = s2.st;
+        if (S.aoe) {
+          cx.beginPath(); cx.arc(p.x, p.y, s2.range * s, 0, Math.PI * 2);
           cx.strokeStyle = t === 'frost' ? 'rgba(200,235,255,0.45)' : 'rgba(120,80,40,0.45)';
           cx.lineWidth = Math.max(2, s * (t === 'frost' ? 0.06 : 0.09)); cx.stroke();
-        } else {
-          const pulse = (now / (t === 'frost' ? 900 : 450)) % 1;
-          cx.beginPath(); cx.arc(p.x, p.y, rg * s * pulse, 0, Math.PI * 2);
-          cx.strokeStyle = t === 'frost' ? `rgba(200,235,255,${0.8 * (1 - pulse)})` : `rgba(120,80,40,${0.85 * (1 - pulse)})`;
-          cx.lineWidth = Math.max(3, s * (t === 'frost' ? 0.08 : 0.13)); cx.stroke();
-          if (s2.kbAt != null && st.t - s2.kbAt < 0.4) { const kk = (st.t - s2.kbAt) / 0.4; cx.beginPath(); cx.arc(p.x, p.y, rg * s * (0.6 + 0.5 * kk), 0, Math.PI * 2); cx.strokeStyle = `rgba(255,230,120,${1 - kk})`; cx.lineWidth = Math.max(4, s * 0.18); cx.stroke(); }
+          continue;
         }
-        continue;
-      }
-      let from = p;
-      tg.forEach((b, i) => {
-        const q = buyerXY(R, b);
-        if (t === 'crossbow') { cx.setLineDash([s * 0.3, s * 0.25]); cx.lineDashOffset = rm ? 0 : -now * 0.08; cx.strokeStyle = '#e8e2d0'; cx.lineWidth = Math.max(2.5, s * 0.09); }
-        if (t === 'frost') { cx.setLineDash([]); cx.strokeStyle = '#bfe9ff88'; cx.lineWidth = Math.max(3, s * 0.1); cx.beginPath(); cx.moveTo(from.x, from.y); cx.lineTo(q.x, q.y); cx.stroke(); cx.strokeStyle = '#ffffff'; cx.lineWidth = Math.max(1, s * 0.03); }
-        if (t === 'catapult') { cx.setLineDash([s * 0.08, s * 0.34]); cx.lineDashOffset = rm ? 0 : -now * 0.04; cx.strokeStyle = (s2.ref.up || '')[0] === 'a' ? '#ff7a1a' : '#1f1f1f'; cx.lineWidth = Math.max(2.5, s * 0.09); }
-        if (t === 'stone') { cx.setLineDash([s * 0.18, s * 0.2]); cx.lineDashOffset = rm ? 0 : -now * 0.05; cx.strokeStyle = '#6b5a44'; cx.lineWidth = Math.max(3, s * 0.1); }
-        if (t === 'mage') {
-          cx.setLineDash([]);
+        let from = p;
+        tg.forEach((b, i) => {
+          const q = buyerXY(R, b);
           const br = (s2.ref.up || '')[0];
-          const c1 = br === 'a' ? '#ffb36666' : br === 'b' ? '#8fd8ff66' : '#b48cff66';
-          cx.strokeStyle = c1; cx.lineWidth = Math.max(4, s * 0.14); cx.beginPath(); cx.moveTo(from.x, from.y); cx.lineTo(q.x, q.y); cx.stroke();
-          cx.strokeStyle = '#efe4ff'; cx.lineWidth = Math.max(1.5, s * 0.04);
+          if (t === 'crossbow') { cx.strokeStyle = '#ece6d4cc'; cx.lineWidth = Math.max(2, s * 0.065); }
+          if (t === 'frost') { cx.strokeStyle = '#bfe9ff99'; cx.lineWidth = Math.max(2.5, s * 0.08); }
+          if (t === 'catapult') { cx.strokeStyle = br === 'a' ? '#ff8a2acc' : '#333333bb'; cx.lineWidth = Math.max(2.5, s * 0.08); }
+          if (t === 'stone') { cx.strokeStyle = '#6b5a44bb'; cx.lineWidth = Math.max(2.5, s * 0.08); }
+          if (t === 'mage') { cx.strokeStyle = br === 'a' ? '#ffb366cc' : br === 'b' ? '#7fe8ffcc' : '#c69bffcc'; cx.lineWidth = Math.max(3, s * 0.095); }
+          cx.beginPath(); cx.moveTo(from.x, from.y); cx.lineTo(q.x, q.y); cx.stroke();
+          if (S.line && i === 0) {
+            cx.strokeStyle = '#e8e2d0aa'; cx.lineWidth = Math.max(2, s * 0.055);
+            cx.beginPath(); cx.moveTo(q.x, q.y); cx.lineTo(q.x, q.y - S.line.len * s); cx.stroke();
+          }
+          if (S.splash && i === 0) {
+            cx.beginPath(); cx.arc(q.x, q.y, S.splash.r * s * 0.85, 0, Math.PI * 2);
+            cx.strokeStyle = '#ff9a3c99'; cx.lineWidth = 2; cx.stroke();
+          }
+          if (S.chain) from = q;
+        });
+      }
+    } else {
+      // Ударные волны, молнии и вспышки попаданий
+      for (const b of bursts) {
+        if (b.si !== si) continue;
+        const p = Math.min(1, b.t / b.dur), inv = 1 - p;
+        const bx = R.ox + b.x * s, by = R.top + b.y * s;
+        if (b.kind === 'slam') {
+          cx.beginPath(); cx.arc(bx, by, b.r * s * (0.2 + 0.8 * p), 0, Math.PI * 2);
+          cx.strokeStyle = `rgba(115,82,45,${0.85 * inv})`; cx.lineWidth = Math.max(2.5, s * 0.12 * inv + 1); cx.stroke();
+          cx.beginPath(); cx.arc(bx, by, b.r * s * (0.12 + 0.58 * p), 0, Math.PI * 2);
+          cx.strokeStyle = `rgba(218,192,140,${0.6 * inv})`; cx.lineWidth = Math.max(1.5, s * 0.06 * inv); cx.stroke();
+        } else if (b.kind === 'kb') {
+          cx.beginPath(); cx.arc(bx, by, b.r * s * (0.45 + 0.65 * p), 0, Math.PI * 2);
+          cx.strokeStyle = `rgba(255,230,110,${inv})`; cx.lineWidth = Math.max(3, s * 0.18 * inv + 1); cx.stroke();
+        } else if (b.kind === 'frostRing') {
+          cx.beginPath(); cx.arc(bx, by, b.r * s * (0.2 + 0.8 * p), 0, Math.PI * 2);
+          cx.fillStyle = `rgba(180,235,255,${0.18 * inv})`; cx.fill();
+          cx.strokeStyle = `rgba(205,242,255,${0.85 * inv})`; cx.lineWidth = Math.max(2, s * 0.08 * inv + 1); cx.stroke();
+        } else if (b.kind === 'splash') {
+          cx.beginPath(); cx.arc(bx, by, b.r * s * (0.25 + 0.75 * p), 0, Math.PI * 2);
+          cx.fillStyle = b.fire ? `rgba(255,140,40,${0.32 * inv})` : `rgba(190,150,100,${0.25 * inv})`; cx.fill();
+          cx.strokeStyle = b.fire ? `rgba(255,210,90,${0.9 * inv})` : `rgba(110,90,68,${0.8 * inv})`;
+          cx.lineWidth = Math.max(2, s * 0.085 * inv); cx.stroke();
+          for (let i = 0; i < 6; i++) {
+            const an = i * Math.PI / 3 + b.seed;
+            const d = b.r * s * (0.15 + 0.85 * p);
+            ell(bx + Math.cos(an) * d, by + Math.sin(an) * d, Math.max(1.2, s * 0.065 * inv), Math.max(1.2, s * 0.065 * inv), b.fire ? '#ffe07a' : '#d2c2aa');
+          }
+        } else if (b.kind === 'meteor') {
+          cx.beginPath(); cx.arc(bx, by, b.r * s * (0.25 + 0.85 * p), 0, Math.PI * 2);
+          cx.fillStyle = `rgba(255,155,55,${0.35 * inv})`; cx.fill();
+          cx.strokeStyle = `rgba(255,235,140,${0.95 * inv})`; cx.lineWidth = Math.max(2.5, s * 0.1 * inv); cx.stroke();
+        } else if (b.kind === 'pierce') {
+          cx.strokeStyle = `rgba(248,242,218,${0.88 * inv})`;
+          cx.lineWidth = Math.max(1.8, s * 0.065 * inv + 0.8);
+          cx.beginPath(); cx.moveTo(bx, by); cx.lineTo(bx, by - b.len * s); cx.stroke();
+        } else if (b.kind === 'chain') {
+          for (const seg of b.segs) {
+            // Внешнее циановое свечение
+            cx.strokeStyle = `rgba(90,218,255,${0.75 * inv})`;
+            cx.lineWidth = Math.max(3, s * 0.14 * inv + 1.5);
+            cx.beginPath();
+            seg.forEach(([px, py], idx) => idx ? cx.lineTo(R.ox + px * s, R.top + py * s) : cx.moveTo(R.ox + px * s, R.top + py * s));
+            cx.stroke();
+            // Белая сердцевина разряда
+            cx.strokeStyle = `rgba(255,255,255,${0.95 * inv})`;
+            cx.lineWidth = Math.max(1.2, s * 0.048 * inv + 0.5);
+            cx.beginPath();
+            seg.forEach(([px, py], idx) => idx ? cx.lineTo(R.ox + px * s, R.top + py * s) : cx.moveTo(R.ox + px * s, R.top + py * s));
+            cx.stroke();
+          }
         }
-        cx.beginPath(); cx.moveTo(from.x, from.y); cx.lineTo(q.x, q.y); cx.stroke(); cx.setLineDash([]);
-        if (S.line && i === 0) { const ex = { x: q.x, y: q.y - S.line.len * s }; cx.strokeStyle = '#e8e2d0aa'; cx.lineWidth = Math.max(2, s * 0.06); cx.setLineDash([]); cx.beginPath(); cx.moveTo(q.x, q.y); cx.lineTo(ex.x, ex.y); cx.stroke(); }
-        if (S.splash && i === 0) {
-          const pulse = rm ? 0.85 : 0.6 + 0.4 * Math.sin(now / 90);
-          cx.beginPath(); cx.arc(q.x, q.y, S.splash.r * s * pulse, 0, Math.PI * 2); cx.strokeStyle = '#ff9a3c99'; cx.lineWidth = 2; cx.stroke();
+      }
+
+      // Летящие снаряды
+      for (const pr of projs) {
+        if (pr.si !== si) continue;
+        const p = Math.min(1, pr.t / pr.dur);
+        const gx = pr.x0 + (pr.x1 - pr.x0) * p, gy = pr.y0 + (pr.y1 - pr.y0) * p;
+        const px = R.ox + gx * s, py = R.top + gy * s;
+        const dx = pr.x1 - pr.x0, dy = pr.y1 - pr.y0;
+        const ang = Math.atan2(dy, dx);
+
+        if (pr.kind === 'bolt') {
+          const tailP = Math.max(0, p - 0.36);
+          const tx = R.ox + (pr.x0 + dx * tailP) * s, ty = R.top + (pr.y0 + dy * tailP) * s;
+          cx.strokeStyle = pr.br === 'a' ? '#ffe07acc' : pr.br === 'b' ? '#8ce8ffcc' : '#fff8e2cc';
+          cx.lineWidth = Math.max(2, s * 0.068);
+          cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(px, py); cx.stroke();
+          cx.save(); cx.translate(px, py); cx.rotate(ang);
+          poly([[s * 0.12, 0], [-s * 0.08, -s * 0.055], [-s * 0.08, s * 0.055]], '#ffffff', '#3d4850', 0.8);
+          cx.restore();
+        } else if (pr.kind === 'rock') {
+          const arc = Math.sin(Math.PI * p);
+          const scale = 1 + 0.55 * arc;
+          const elev = arc * s * 0.38;
+          // Тень на земле
+          ell(px, py + s * 0.05, s * 0.11, s * 0.065, `rgba(0,0,0,${0.28 - 0.12 * arc})`);
+          // Хвост дыма или пламени
+          const tailP = Math.max(0, p - 0.14);
+          const tx = R.ox + (pr.x0 + dx * tailP) * s, ty = R.top + (pr.y0 + dy * tailP) * s - Math.sin(Math.PI * tailP) * s * 0.38;
+          if (pr.br === 'a') {
+            ell(tx, ty, s * 0.09, s * 0.09, '#ff983388');
+            ell(px, py - elev, s * 0.13 * scale, s * 0.13 * scale, '#ff6d1a', '#7a1f0a', 1);
+            ell(px - s * 0.02, py - elev - s * 0.02, s * 0.065 * scale, s * 0.065 * scale, '#fff09c');
+          } else {
+            ell(tx, ty, s * 0.075, s * 0.075, '#7c766d55');
+            ell(px, py - elev, s * 0.12 * scale, s * 0.12 * scale, pr.br === 'b' ? '#3d4147' : '#5e5b56', '#1f1e1b', 1.1);
+            ell(px - s * 0.03 * scale, py - elev - s * 0.03 * scale, s * 0.04 * scale, s * 0.03 * scale, '#b0b5bc');
+          }
+        } else if (pr.kind === 'orb') {
+          const isFire = pr.br === 'a';
+          const cCore = isFire ? '#ff9d3b' : '#b57cff';
+          const cGlow = isFire ? '#ffc875' : '#dec0ff';
+          const rad = s * (pr.splashR > 0 ? 0.18 : 0.14);
+          const gr = cx.createRadialGradient(px, py, 0, px, py, rad * 1.6);
+          gr.addColorStop(0, '#ffffff');
+          gr.addColorStop(0.45, cGlow);
+          gr.addColorStop(1, cCore + '00');
+          cx.fillStyle = gr;
+          cx.beginPath(); cx.arc(px, py, rad * 1.6, 0, Math.PI * 2); cx.fill();
+          ell(px, py, rad * 0.55, rad * 0.55, '#ffffff');
+        } else if (pr.kind === 'shard') {
+          cx.save(); cx.translate(px, py); cx.rotate(ang);
+          poly([[s * 0.15, 0], [0, -s * 0.07], [-s * 0.13, 0], [0, s * 0.07]], '#e4f8ff', '#4aa7d8', 1);
+          cx.restore();
         }
-        if (S.chain) from = q;
-      });
+      }
     }
-    // эффекты: монеты, гибель врага, прорыв
+
+    // 8. Эффекты: монеты, гибель врага, прорыв
     for (const f of g.fx) if (f.side === si) {
       const a = 1 - f.t / 1.6;
       const y = R.top + Math.min(f.x, 10) * s - (rm ? s * 0.3 : f.t * s * 0.9);
@@ -270,7 +813,7 @@ const Render = (function () {
     } else if (t === 'knight') {
       leg(-r * 0.38, 1); leg(r * 0.38, -1);
       rr(x - r * 0.8, Y - r * 0.8, r * 1.6, r * 1.6, r * 0.3, '#a8b0ba', '#4a525c', 1.5);
-      rr(x - r * 0.55, Y - r * 0.6, r * 1.1, r * 0.95, r * 0.25, '#c9d0d8', '#4a525c', 1);
+      rr(x - r * 0.55, Y - r * 0.6, r * 1.1, r * 0.95, r * 0.25, '#c9d0d8', '#4a525c', 1.5);
       cx.fillStyle = '#1f2328'; cx.fillRect(x - r * 0.42, Y - r * 0.1, r * 0.84, r * 0.14);
       const sx = x - r * 0.95;
       poly([[sx - r * 0.35, Y - r * 0.2], [sx + r * 0.35, Y - r * 0.2], [sx + r * 0.3, Y + r * 0.5], [sx, Y + r * 0.85], [sx - r * 0.3, Y + r * 0.5]], c, dk, 1.2);
@@ -326,21 +869,115 @@ const Render = (function () {
     cx.fillStyle = f > 0.5 ? '#6ad35a' : f > 0.25 ? '#f0c23a' : '#ef5a3c'; cx.fillRect(x - bw / 2, by, bw * f, bh);
     const ac = C.ARMOR[B.buyers[t].armor].color, sx = x - bw / 2 - bh * 1.6, sy = by - bh * 0.4, sh = bh * 1.9;
     poly([[sx, sy], [sx + sh * 0.9, sy], [sx + sh * 0.9, sy + sh * 0.55], [sx + sh * 0.45, sy + sh], [sx, sy + sh * 0.55]], ac, '#1a120c', 1);
-    if (b.from != null) { cx.setLineDash([3, 3]); cx.beginPath(); cx.arc(x, y, r * 1.35 + s * 0.06, 0, Math.PI * 2); cx.strokeStyle = '#ff4a3a'; cx.lineWidth = 2; cx.stroke(); cx.setLineDash([]); }
+    if (b.from != null) {
+      cx.setLineDash([3, 3]); cx.beginPath(); cx.arc(x, y, r * 1.35 + s * 0.06, 0, Math.PI * 2); cx.strokeStyle = '#ff4a3a'; cx.lineWidth = 2; cx.stroke(); cx.setLineDash([]);
+      // Компактный красный ромбик-метка наёмника справа над полосой HP
+      const dx = x + bw / 2 + bh * 0.9, dy = by + bh * 0.45, dr = Math.max(3.2, bh * 1.05);
+      poly([[dx, dy - dr], [dx + dr, dy], [dx, dy + dr], [dx - dr, dy]], '#ff4a3a', '#4a0d08', 1);
+    }
   }
 
+  // ------------------------------------------------------------ замок Короля с визуальными улучшениями
   function drawCouncil(R, side, si, g) {
     const s = R.cs, y0 = R.cb + s * 0.12, c = SIDEC[si], comp = g.phase !== 'day', h = comp ? s * 0.95 : s * 2.0;
-    // крепостная стена с зубцами и двумя башнями
-    rr(R.ox + s * 0.55, y0 + s * 0.12, s * 3.9, h, s * 0.08, '#b7ae9c', '#5f584b', 2);
-    for (let k = 0; k < 9; k++) { cx.fillStyle = '#d6cfbf'; cx.fillRect(R.ox + s * (0.65 + k * 0.42), y0 + s * 0.02, s * 0.22, s * 0.16); }
-    for (const tx of [0.55, 4.45]) { cx.beginPath(); cx.arc(R.ox + s * tx, y0 + s * 0.35, s * 0.36, 0, Math.PI * 2); cx.fillStyle = '#a39a88'; cx.fill(); cx.strokeStyle = '#5f584b'; cx.lineWidth = 2; cx.stroke();
-      cx.beginPath(); cx.arc(R.ox + s * tx, y0 + s * 0.35, s * 0.2, 0, Math.PI * 2); cx.fillStyle = c; cx.fill(); }
-    // корона и надпись
+    const upg = side.upg || { authority: 0, reception: 0, heralds: 0 };
+    const authLv = upg.authority || 0, recLv = upg.reception || 0, herLv = upg.heralds || 0;
+    const wx = R.ox + s * 0.55, wy = y0 + s * 0.12, ww = s * 3.9;
+
+    // Укреплённая стена с тенью, кладкой и усиленной окантовкой от «Стены» (authority)
+    rr(wx + s * 0.04, wy + s * 0.06, ww, h, s * 0.09, '#00000038');
+    rr(wx, wy, ww, h, s * 0.09, '#b8ae9b', authLv >= 2 ? '#d9b24a' : '#585043', authLv >= 3 ? 2.8 : 2);
+    if (authLv >= 1) {
+      rr(wx + s * 0.07, wy + s * 0.07, ww - s * 0.14, h - s * 0.14, s * 0.06, null, authLv === 3 ? '#f4cc5a' : authLv === 2 ? '#e3c06399' : '#e6dfd099', authLv === 3 ? 1.8 : 1.2);
+    }
+    // Швы каменной кладки
+    cx.strokeStyle = '#6f655644'; cx.lineWidth = Math.max(0.8, s * 0.02);
+    const rows = comp ? 2 : 4;
+    for (let r = 1; r <= rows; r++) {
+      const ly = wy + (h * r) / (rows + 1);
+      cx.beginPath(); cx.moveTo(wx + s * 0.06, ly); cx.lineTo(wx + ww - s * 0.06, ly); cx.stroke();
+    }
+    // Зубцы вдоль верха стены
+    for (let k = 0; k < 9; k++) {
+      rr(R.ox + s * (0.66 + k * 0.415), y0 + s * 0.01, s * 0.22, s * 0.17, s * 0.03, authLv >= 2 && k % 2 === 0 ? '#e8d7a6' : '#d8d1c1', '#585043', 0.9);
+    }
+
+    // Деревянные арочные ворота по центру под короной
     const kx = R.ox + s * 2.5, ky = y0 + s * 0.42;
-    poly([[kx - s * 0.5, ky + s * 0.08], [kx - s * 0.5, ky - s * 0.16], [kx - s * 0.25, ky - s * 0.02], [kx, ky - s * 0.24], [kx + s * 0.25, ky - s * 0.02], [kx + s * 0.5, ky - s * 0.16], [kx + s * 0.5, ky + s * 0.08]], '#f0bd2e', '#7a5a10', 1.5);
-    cx.fillStyle = '#2a1d12'; cx.font = `700 ${Math.max(10, s * 0.26)}px Rubik`; cx.textAlign = 'center'; cx.textBaseline = 'middle';
-    if (!comp || !R.hor) T(R, 'Король', kx, ky + s * 0.36);
+    const gateW = s * 0.66, gateH = comp ? s * 0.34 : s * 0.44, gateTop = y0 + s * 0.12 + h - gateH;
+    cx.fillStyle = '#5c3c20';
+    cx.beginPath();
+    cx.arc(kx, gateTop + s * 0.2, gateW / 2, Math.PI, 0, false);
+    cx.lineTo(kx + gateW / 2, y0 + s * 0.12 + h);
+    cx.lineTo(kx - gateW / 2, y0 + s * 0.12 + h);
+    cx.closePath();
+    cx.fill();
+    cx.strokeStyle = '#33200f'; cx.lineWidth = 1.4; cx.stroke();
+    cx.strokeStyle = '#8b663f'; cx.lineWidth = 1;
+    cx.beginPath(); cx.moveTo(kx, gateTop - s * 0.12); cx.lineTo(kx, y0 + s * 0.12 + h); cx.stroke();
+
+    // Угловые башенки с куполами цвета команды
+    for (const tx of [0.55, 4.45]) {
+      const bx = R.ox + s * tx, by = y0 + s * 0.36;
+      ell(bx + s * 0.03, by + s * 0.04, s * 0.38, s * 0.38, '#00000033');
+      ell(bx, by, s * 0.38, s * 0.38, authLv >= 2 ? '#cec5b2' : '#a89e8b', authLv >= 3 ? '#f4cc5a' : '#585043', authLv >= 3 ? 2.4 : 2);
+      ell(bx, by, s * 0.24, s * 0.24, c, shade(c, -0.4), 1.2);
+      ell(bx - s * 0.05, by - s * 0.05, s * 0.07, s * 0.07, '#ffffff55');
+    }
+
+    // Небольшие флажки команды по бокам от короны
+    for (const dx of [-0.95, 0.95]) {
+      const fx = kx + s * dx, fy = y0 + s * 0.38;
+      cx.strokeStyle = '#4a3518'; cx.lineWidth = Math.max(1.2, s * 0.035);
+      cx.beginPath(); cx.moveTo(fx, fy + s * 0.16); cx.lineTo(fx, fy - s * 0.18); cx.stroke();
+      poly([[fx, fy - s * 0.18], [fx + (dx < 0 ? -s * 0.24 : s * 0.24), fy - s * 0.1], [fx, fy - s * 0.02]], c, shade(c, -0.4), 0.9);
+    }
+
+    // Изумрудные кристаллы от «Лекари» (heralds 1–3)
+    if (herLv > 0) {
+      for (let i = 0; i < herLv; i++) {
+        const off = (i - (herLv - 1) / 2) * s * 0.26;
+        const gx = kx + s * 1.48 + off * 0.3, gy = y0 + s * (comp ? 0.68 : 0.72) + (i % 2) * s * 0.08;
+        const gr = s * 0.12;
+        ell(gx, gy, gr * 1.5, gr * 1.5, '#59f29833');
+        poly([[gx, gy - gr], [gx + gr * 0.72, gy], [gx, gy + gr], [gx - gr * 0.72, gy]], '#5bf59c', '#1a663b', 1);
+        // Симметричный кристалл слева
+        const lx = kx - s * 1.48 - off * 0.3;
+        ell(lx, gy, gr * 1.5, gr * 1.5, '#59f29833');
+        poly([[lx, gy - gr], [lx + gr * 0.72, gy], [lx, gy + gr], [lx - gr * 0.72, gy]], '#5bf59c', '#1a663b', 1);
+      }
+    }
+
+    // Сияющий золотой меч/ореол от «Меч короля» (reception 1–3)
+    if (recLv > 0) {
+      const hr = s * (0.42 + recLv * 0.07);
+      const gr = cx.createRadialGradient(kx, ky - s * 0.02, 0, kx, ky - s * 0.02, hr);
+      gr.addColorStop(0, `rgba(255,244,180,${0.4 + recLv * 0.12})`);
+      gr.addColorStop(1, 'rgba(244,197,83,0)');
+      cx.fillStyle = gr;
+      cx.beginPath(); cx.arc(kx, ky - s * 0.02, hr, 0, Math.PI * 2); cx.fill();
+      // Скрещённые/вертикальный меч за короной
+      cx.strokeStyle = recLv >= 3 ? '#fff3a8' : '#e8eef2';
+      cx.lineWidth = Math.max(1.5, s * 0.048);
+      cx.beginPath(); cx.moveTo(kx, ky - s * 0.34); cx.lineTo(kx, ky + s * 0.18); cx.stroke();
+      cx.strokeStyle = '#f0bd2e'; cx.lineWidth = Math.max(1.5, s * 0.045);
+      cx.beginPath(); cx.moveTo(kx - s * 0.18, ky + s * 0.06); cx.lineTo(kx + s * 0.18, ky + s * 0.06); cx.stroke();
+    }
+
+    // Детализированная золотая корона с камнями
+    poly([
+      [kx - s * 0.5, ky + s * 0.1], [kx - s * 0.52, ky - s * 0.16], [kx - s * 0.25, ky - s * 0.01],
+      [kx, ky - s * 0.25], [kx + s * 0.25, ky - s * 0.01], [kx + s * 0.52, ky - s * 0.16],
+      [kx + s * 0.5, ky + s * 0.1],
+    ], '#f3c33a', '#7a520a', 1.5);
+    rr(kx - s * 0.5, ky + s * 0.04, s * 1.0, s * 0.09, s * 0.03, '#d7a11c', '#7a520a', 1);
+    ell(kx, ky - s * 0.03, Math.max(1.5, s * 0.055), Math.max(1.5, s * 0.055), '#ff5247', '#6b120d', 0.8);
+    ell(kx - s * 0.28, ky + s * 0.03, Math.max(1.2, s * 0.04), Math.max(1.2, s * 0.04), '#4bd2ff');
+    ell(kx + s * 0.28, ky + s * 0.03, Math.max(1.2, s * 0.04), Math.max(1.2, s * 0.04), '#4bd2ff');
+
+    cx.fillStyle = '#2a1d12'; cx.font = `700 ${Math.max(10, s * 0.25)}px Rubik`; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+    if (!comp || !R.hor) T(R, 'Король', kx, ky + s * 0.34);
+
     const cn = side.council;
     if (g.phase !== 'day' || !cn) return;
     // прорвавшиеся враги: первый бьётся с Королём, остальные бьют стены
@@ -371,17 +1008,64 @@ const Render = (function () {
   }
   const img = (kind, type, up, size) => `<img class="ic" src="${icon(kind, type, up)}" width="${size}" height="${size}" alt="">`;
 
+  function advanceVfx(dtSim, rm) {
+    if (dtSim <= 0) return;
+    if (rm) { clearVfx(); return; }
+    const keptP = [];
+    for (const pr of projs) {
+      pr.t += dtSim;
+      if (pr.t >= pr.dur) {
+        if (pr.kind === 'rock') {
+          bursts.push({ si: pr.si, kind: 'splash', x: pr.x1, y: pr.y1, r: pr.splashR || 0.9, fire: pr.br === 'a', t: 0, dur: 0.38, seed: pr.x1 * 3 + pr.y1 });
+        } else if (pr.kind === 'orb' && pr.splashR > 0) {
+          bursts.push({ si: pr.si, kind: 'meteor', x: pr.x1, y: pr.y1, r: pr.splashR, t: 0, dur: 0.36 });
+        } else if (pr.kind === 'bolt' && pr.lineLen > 0) {
+          bursts.push({ si: pr.si, kind: 'pierce', x: pr.x1, y: pr.y1, len: pr.lineLen, t: 0, dur: 0.22 });
+        }
+      } else {
+        keptP.push(pr);
+      }
+    }
+    projs = keptP;
+
+    const keptB = [];
+    for (const b of bursts) {
+      b.t += dtSim;
+      if (b.t < b.dur) keptB.push(b);
+    }
+    bursts = keptB;
+  }
+
   function draw(now) {
     if (!cv || !cx) return;
     const state = getState();
+    const g = state.g;
+    if (!g) return;
+
+    const dtRaw = Math.min(0.12, Math.max(0, (now - (lastNow || now)) / 1000));
+    lastNow = now;
+    const dtSim = (g.phase === 'day' && !state.paused) ? dtRaw * (state.speed || 1) : 0;
+
+    // Сброс визуальных эффектов при смене игры, фазы, номера волны или откате времени
+    if (g !== lastGameRef || g.phase !== lastPhase || g.day !== lastDayNum || g.phase !== 'day' || g.dayTime < lastDayTime) {
+      clearVfx();
+    }
+    lastGameRef = g;
+    lastPhase = g.phase;
+    lastDayNum = g.day;
+    lastDayTime = g.phase === 'day' ? g.dayTime : -1;
+
+    const rm = reducedMotion();
+    advanceVfx(dtSim, rm);
+
     const dpr = Math.min(devicePixelRatio || 1, 2.5), W = cv.clientWidth, H = cv.clientHeight;
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H);
-    const rm = reducedMotion();
+
     for (const R of rects(state)) {
       cx.save();
       if (R.hor) { cx.translate(R.sx, R.sy + R.cs * 5); cx.rotate(-Math.PI / 2); } else cx.translate(R.sx, R.sy);
-      drawStreet(R, now, state, rm); cx.restore();
+      drawStreet(R, now, state, rm, dtSim); cx.restore();
     }
   }
 

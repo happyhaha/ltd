@@ -12,11 +12,12 @@
 <body>
 <div id="app">
 <header>
-  <div class="row top"><span class="day" id="hDay">День 1</span><span class="chip" id="hPhase">Утро</span><span class="sp"></span><nav class="views" id="views"></nav><button class="help" id="bHelp" aria-label="Как играть">?</button></div>
+  <div class="row top"><span class="day" id="hDay">День 1</span><span class="chip" id="hPhase">Утро</span><span class="sp"></span><nav class="views" id="views"></nav><button class="help mute" id="bMute" aria-label="Звук"></button><button class="help" id="bHelp" aria-label="Как играть">?</button></div>
+  <div class="pbar" id="prepWrap"><i id="prepBar"></i></div>
   <div class="sides">
     <div class="card"><div class="nm"><span>Ваш Король</span><span id="hTrust0">100/100</span></div><div class="bar"><i id="hBar0" style="width:100%"></i></div>
       <div class="res"><span id="hCoins"></span><span id="hInfl"></span></div></div>
-    <div class="card r"><div class="nm"><span>Соперник</span><span id="hTrust1">100/100</span></div><div class="bar"><i id="hBar1" style="width:100%"></i></div>
+    <div class="card r"><div class="nm"><span id="hRivalName">Соперник</span><span id="hTrust1">100/100</span></div><div class="bar"><i id="hBar1" style="width:100%"></i></div>
       <div class="sm" id="hRival"></div></div>
   </div>
 </header>
@@ -31,6 +32,7 @@
 <script>/*PEERJS*/</script>
 <script>/*BALANCE*/</script>
 <script>/*CORE*/</script>
+<script>/*SFX*/</script>
 <script>/*RENDER*/</script>
 <script>/*MP*/</script>
 <script>/*APP*/</script>

@@ -8,6 +8,7 @@ const css = read('src/ui/styles.css');
 const peer = fs.readFileSync(require.resolve('peerjs/dist/peerjs.min.js'), 'utf8').replace(/\/\/# sourceMappingURL=.*$/m, '');
 const balance = read('src/data/balance.js');
 const core = read('src/core.js');
+const sfx = read('src/ui/sfx.js');
 const render = read('src/ui/render.js');
 const mp = read('src/ui/mp.js');
 const app = read('src/ui/app.js');
@@ -17,6 +18,7 @@ for (const [name, code] of [
   ['peerjs', peer],
   ['src/data/balance.js', balance],
   ['src/core.js', core],
+  ['src/ui/sfx.js', sfx],
   ['src/ui/render.js', render],
   ['src/ui/mp.js', mp],
   ['src/ui/app.js', app],
@@ -29,6 +31,7 @@ const html = tpl
   .replace('/*PEERJS*/', () => peer)
   .replace('/*BALANCE*/', () => balance)
   .replace('/*CORE*/', () => core)
+  .replace('/*SFX*/', () => sfx)
   .replace('/*RENDER*/', () => render)
   .replace('/*MP*/', () => mp)
   .replace('/*APP*/', () => app);
