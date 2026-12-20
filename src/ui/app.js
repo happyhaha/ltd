@@ -71,12 +71,17 @@
 
   // ------------------------------------------------------------ шапка (с кэшем для исключения лишних DOM-перезаписей)
   const hudCache = {
-    day: null, phase: null, phaseCls: null,
-    prepOn: null, prepW: null, prepCls: null,
+    day: null, phase: null, phaseCls: null, morning: null,
+    prepOn: null, prepTxt: null, prepW: null, prepCls: null,
     bar0w: null, bar0c: null, trust0: null,
     bar1w: null, bar1c: null, trust1: null,
     coins: null, infl: null, rival: null, rivalName: null,
   };
+  function fmtMMSS(sec) {
+    const s = Math.max(0, Math.ceil(sec));
+    const m = Math.floor(s / 60), r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
   function trustBar(i) {
     const s = g.sides[i], f = Math.max(0, s.trust) / s.trustMax;
     const w = (f * 100).toFixed(1) + '%';
@@ -93,10 +98,17 @@
     const dayTxt = 'Волна ' + Math.min(g.day, C.DAYS) + '/' + C.DAYS;
     if (hudCache.day !== dayTxt) { hudCache.day = dayTxt; $('hDay').textContent = dayTxt; }
 
+    const isMorning = g.phase === 'morning';
+    if (hudCache.morning !== isMorning) {
+      hudCache.morning = isMorning;
+      const hdr = $('hdr');
+      if (hdr) hdr.className = isMorning ? 'is-morning' : '';
+    }
+
     let phTxt, phCls = 'chip';
-    if (g.phase === 'morning') {
-      phTxt = MP.isReady() ? 'ждём' : 'до боя ' + Math.ceil(g.morningLeft) + ' с';
-      if (g.morningLeft < 10) phCls = 'chip hot';
+    if (isMorning) {
+      phTxt = MP.isReady() ? 'ждём' : 'Утро';
+      if (g.morningLeft < 10 && !MP.isReady()) phCls = 'chip hot';
     } else if (g.phase === 'day') {
       const base = { rest: 'отд.', peak: 'пик', crowd: 'толпа', boss: 'босс' }[C.waveSummary(g.day).tag] || '';
       const rem = me.street
@@ -114,13 +126,15 @@
       if (hudCache.phaseCls !== phCls) { hudCache.phaseCls = phCls; ph.className = phCls; }
     }
 
-    // Полоса таймера подготовки
-    const prepOn = g.phase === 'morning';
+    // Золотая полоса таймера подготовки
+    const prepOn = isMorning;
     if (hudCache.prepOn !== prepOn) {
       hudCache.prepOn = prepOn;
-      $('prepWrap').className = prepOn ? 'pbar' : 'pbar off';
+      $('prepWrap').className = prepOn ? 'prep-row' : 'prep-row off';
     }
     if (prepOn) {
+      const pTxt = MP.isReady() ? 'Ожидание соперника' : `Подготовка (${fmtMMSS(g.morningLeft)})`;
+      if (hudCache.prepTxt !== pTxt) { hudCache.prepTxt = pTxt; $('prepTxt').textContent = pTxt; }
       const prepW = (Math.max(0, Math.min(1, g.morningLeft / B.eco.morningTime)) * 100).toFixed(1) + '%';
       const prepCls = g.morningLeft < 10 ? 'hot' : g.morningLeft < 20 ? 'warn' : '';
       if (hudCache.prepW !== prepW) { hudCache.prepW = prepW; $('prepBar').style.width = prepW; }
@@ -162,13 +176,15 @@
   // ------------------------------------------------------------ нижняя панель
   const TAGTXT = { rest: 'передышка', peak: 'сильная', crowd: 'толпа!', boss: 'вожаки!' };
   const ABILITY_SHORT = { wolf: 'быстрый', berserk: 'ярость', shaman: 'лечит', ghost: 'не замедл.', golem: 'не замедл.', boss: 'реген' };
+  const ABILITY_CLS = { wolf: 'fast', berserk: 'rage', shaman: 'heal', ghost: 'unslow', golem: 'unslow', boss: 'regen' };
   function waveHTML(day, label) {
     const w = C.waveSummary(day);
     const title = label.startsWith('Следующая') ? `Следующая: ${w.name}` : `Волна ${day}: ${w.name}`;
     const tagBadge = w.tag ? ` <span class="wtag ${w.tag}">${TAGTXT[w.tag] || w.tag}</span>` : '';
     return `<div class="wave"><b>${title}${tagBadge}</b>` + w.groups.map(gr => {
       const ab = ABILITY_SHORT[gr.type] || B.buyers[gr.type].ability;
-      const abBadge = ab ? ` <span class="ab">${ab}</span>` : '';
+      const abCls = ABILITY_CLS[gr.type] ? ' ' + ABILITY_CLS[gr.type] : '';
+      const abBadge = ab ? ` <span class="ab${abCls}">${ab}</span>` : '';
       return `<span class="nw">${Render.img('e', gr.type, '', 26)}${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small>${abBadge}</span>`;
     }).join('') + '</div>';
   }
@@ -253,7 +269,7 @@
     }
     P.innerHTML = waveHTML(g.day, 'Волна: ') +
       `<div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" aria-pressed="${tab === k}">${t}${k === 'intr' && me.ordered.length ? ' · ' + me.ordered.length : ''}</button>`).join('')}</div>
-      <div class="body">${body}</div><button class="btn go" id="bGo">Начать волну</button>`;
+      <div class="body">${body}</div><button class="btn go" id="bGo">Начать волну →</button>`;
     if (keepScroll) {
       const nextBody = P.querySelector('.body');
       if (nextBody) nextBody.scrollTop = prevScroll;

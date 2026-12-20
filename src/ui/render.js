@@ -27,8 +27,17 @@ const Render = (function () {
 
   const atlasImg = typeof Image !== 'undefined' ? new Image() : null;
   let atlasReady = false;
+  const bgImg = typeof Image !== 'undefined' ? new Image() : null;
+  let bgReady = false;
   let onReadyCb = null;
   const RECTS = (typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.rects) ? ATLAS_DATA.rects : {};
+  // Чистые внутренние рамки архитектурных спрайтов (убирают тонкие краевые артефакты обрезки)
+  const SPRITE_CROPS = {
+    north_gate:  [4, 8, 353, 75],
+    castle_blue: [16, 10, 328, 140],
+    castle_red:  [16, 10, 328, 140],
+    castle_prep: [34, 26, 312, 101],
+  };
 
   let cv = null, cx = null, getState = () => ({ g: null, view: 'mine', sel: null, previewType: null, speed: 1, paused: false });
   const ICONS = {};
@@ -68,13 +77,20 @@ const Render = (function () {
         if (onReadyCb) onReadyCb();
       }
     }
+    if (bgImg && typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.bgUri) {
+      bgImg.onload = () => { bgReady = true; };
+      bgImg.src = ATLAS_DATA.bgUri;
+      if (bgImg.complete && bgImg.naturalWidth > 0) bgReady = true;
+    }
     clearVfx();
   }
 
   function drawSprite(key, ctx, x, y, w, h) {
     const r = RECTS[key];
     if (!r || !atlasReady || !atlasImg) return false;
-    ctx.drawImage(atlasImg, r[0], r[1], r[2], r[3], x, y, w, h);
+    const c = SPRITE_CROPS[key];
+    if (c) ctx.drawImage(atlasImg, r[0] + c[0], r[1] + c[1], c[2], c[3], x, y, w, h);
+    else ctx.drawImage(atlasImg, r[0], r[1], r[2], r[3], x, y, w, h);
     return true;
   }
 
@@ -83,9 +99,9 @@ const Render = (function () {
   // На низком экране она поворачивается и идёт слева направо.
   function rects(st) {
     const { g, view } = st || getState();
-    const W = cv.clientWidth, H = cv.clientHeight, pad = 6, gap = 10;
+    const W = cv.clientWidth, H = cv.clientHeight, pad = 8, gap = view === 'both' ? 12 : 10;
     const show = view === 'both' ? [0, 1] : view === 'mine' ? [0] : [1], n = show.length;
-    const units = 10 + 0.85 + (g.phase === 'day' ? 2.35 : 1.45);
+    const units = 10 + 0.85 + (g.phase === 'day' ? 2.25 : 1.68);
     const cw = (W - pad * 2 - gap * (n - 1)) / n, ch = (H - pad * 2 - gap * (n - 1)) / n;
     const csV = Math.min(cw / 5, (H - pad * 2) / units), csH = Math.min((W - pad * 2) / units, ch / 5);
     const hor = csH > csV * 1.25;
@@ -475,14 +491,42 @@ const Render = (function () {
     }
   }
 
+  // ------------------------------------------------------------ мелкие детали луга: травинки и полевые цветы
+  function drawGrassTuft(px, py, s, col, lw) {
+    cx.strokeStyle = col;
+    cx.lineWidth = lw;
+    cx.lineCap = 'round';
+    cx.beginPath();
+    cx.moveTo(px - s * 0.025, py + s * 0.032); cx.lineTo(px - s * 0.072, py - s * 0.048);
+    cx.moveTo(px, py + s * 0.036); cx.lineTo(px + s * 0.004, py - s * 0.072);
+    cx.moveTo(px + s * 0.026, py + s * 0.032); cx.lineTo(px + s * 0.074, py - s * 0.044);
+    cx.stroke();
+  }
+  function drawWildflower(px, py, s) {
+    const pr = Math.max(1.2, s * 0.036);
+    const dist = pr * 1.05;
+    cx.fillStyle = '#fff9d6';
+    for (let p = 0; p < 5; p++) {
+      const a = -Math.PI / 2 + p * Math.PI * 2 / 5;
+      cx.beginPath();
+      cx.arc(px + Math.cos(a) * dist, py + Math.sin(a) * dist, pr * 0.78, 0, Math.PI * 2);
+      cx.fill();
+    }
+    cx.fillStyle = '#f2b938';
+    cx.beginPath();
+    cx.arc(px, py, pr * 0.72, 0, Math.PI * 2);
+    cx.fill();
+  }
+
   // ------------------------------------------------------------ кэшированный живописный фон (луг, плиты, дорога)
-  function getTerrainCache(s, units, dpr) {
+  function getTerrainCache(s, units, dpr, isBattle) {
     const sc = Math.min(dpr || 1, 2);
-    const key = Math.round(s * 2) + ':' + Math.round(units * 20) + ':' + Math.round(sc * 2);
+    const key = Math.round(s * 2) + ':' + Math.round(units * 20) + ':' + Math.round(sc * 2) + ':' + (isBattle ? 1 : 0);
     if (terrainCache.key === key && terrainCache.canvas) return terrainCache;
 
     const W = s * 5, top = s * 0.85;
-    const padX = s * 0.14, padY = s * 0.06;
+    const margin = Math.ceil(s * 0.22);
+    const padX = margin, padY = margin;
     const logW = W + padX * 2, logH = s * units + padY * 2;
     const tcv = document.createElement('canvas');
     tcv.width = Math.max(1, Math.ceil(logW * sc));
@@ -495,161 +539,237 @@ const Render = (function () {
     cx = tctx;
     try {
       const ox = 0, oy = 0;
-      const gX = ox - s * 0.12, gY = oy - s * 0.05, gW = W + s * 0.24, gH = s * (units + 0.05);
+      const gX = ox - s * 0.08, gY = oy + (isBattle ? s * 0.14 : -s * 0.02);
+      const gW = W + s * 0.16, gH = s * units - (isBattle ? s * 0.16 : 0.0);
+      const rimR = s * 0.22;
 
-      // 1. Солнечный луг с мягкой внешней рамкой и диагональными полосами света/тени
-      rr(gX, gY, gW, gH, s * 0.26, '#699345', '#3e5a26', Math.max(1.5, s * 0.036));
+      // 1. Мягкая тёмная тень под всем полем и тёплая земляная/травяная кромка
+      cx.save();
+      cx.shadowColor = 'rgba(10, 16, 7, 0.55)';
+      cx.shadowBlur = Math.max(8, s * 0.32);
+      cx.shadowOffsetY = Math.max(3, s * 0.12);
+      rr(gX, gY, gW, gH, rimR, '#4a3d28');
+      cx.restore();
+
+      // Тёплый земляной бортик снизу для ощущения приподнятой площадки
+      rr(gX - s * 0.015, gY + s * 0.035, gW + s * 0.03, gH + s * 0.025, rimR, '#4c3e26');
+
+      // Внешние органичные скруглённые фестоны травы по всем 4 сторонам
+      const rimGrass = '#4c6e2f', midGrass = '#6f9b47';
+      const drawEdgeLobe = (lx, ly, rx, ry, ang) => {
+        cx.save(); cx.translate(lx, ly); cx.rotate(ang);
+        cx.fillStyle = rimGrass;
+        cx.beginPath(); cx.ellipse(0, 0, rx + Math.max(1, s * 0.03), ry + Math.max(1, s * 0.03), 0, 0, Math.PI * 2); cx.fill();
+        cx.restore();
+      };
+      const stepV = Math.max(0.32, Math.min(0.46, 0.38));
+      for (let y = gY + s * 0.24; y < gY + gH - s * 0.2; y += s * stepV) {
+        const i = Math.round(y * 10);
+        const rx = s * (0.075 + hash01(i * 3.1) * 0.045);
+        const ry = s * (0.14 + hash01(i * 5.3) * 0.08);
+        drawEdgeLobe(gX + s * 0.02, y, rx, ry, (hash01(i * 2.1) - 0.5) * 0.18);
+        drawEdgeLobe(gX + gW - s * 0.02, y, rx, ry, (hash01(i * 4.7) - 0.5) * 0.18);
+      }
+      for (let x = gX + s * 0.26; x < gX + gW - s * 0.22; x += s * 0.42) {
+        const i = Math.round(x * 10);
+        const rx = s * (0.14 + hash01(i * 4.1) * 0.07);
+        const ry = s * (0.068 + hash01(i * 6.7) * 0.036);
+        if (!isBattle) drawEdgeLobe(x, gY + s * 0.02, rx, ry, (hash01(i * 1.9) - 0.5) * 0.14);
+        drawEdgeLobe(x, gY + gH - s * 0.02, rx, ry, (hash01(i * 3.3) - 0.5) * 0.14);
+      }
+
+      // Основное солнечное травяное основание
+      rr(gX, gY, gW, gH, rimR, midGrass, rimGrass, Math.max(1.5, s * 0.038));
+
+      // Мягкие внутренние акварельные переливы луга
       cx.save();
       cx.beginPath();
-      cx.roundRect(gX + 1, gY + 1, gW - 2, gH - 2, s * 0.25);
+      cx.roundRect(gX + 1, gY + 1, gW - 2, gH - 2, Math.max(2, rimR - 1));
       cx.clip();
-
-      // Диагональные мягкие блики солнечного света по лугу
+      const baseGrad = cx.createLinearGradient(gX, gY, gX + gW, gY + gH);
+      baseGrad.addColorStop(0, '#85b156');
+      baseGrad.addColorStop(0.5, '#7ba74f');
+      baseGrad.addColorStop(1, '#6f9845');
+      cx.fillStyle = baseGrad;
+      cx.fillRect(gX, gY, gW, gH);
+      // Лёгкие солнечные полосы
       for (let i = -2; i < 12; i++) {
-        const yB = oy + i * s * 1.45;
-        cx.fillStyle = i % 2 === 0 ? 'rgba(176, 214, 118, 0.11)' : 'rgba(54, 82, 30, 0.08)';
+        const yB = oy + i * s * 1.6;
+        cx.fillStyle = i % 2 === 0 ? 'rgba(206, 234, 152, 0.10)' : 'rgba(54, 82, 30, 0.05)';
         cx.beginPath();
         cx.moveTo(gX, yB);
-        cx.lineTo(gX + gW, yB - s * 0.85);
-        cx.lineTo(gX + gW, yB - s * 0.12);
+        cx.lineTo(gX + gW, yB - s * 0.9);
+        cx.lineTo(gX + gW, yB - s * 0.16);
         cx.lineTo(gX, yB + s * 0.72);
         cx.closePath();
         cx.fill();
       }
       cx.restore();
 
-      rr(gX + s * 0.06, gY + s * 0.06, gW - s * 0.12, gH - s * 0.12, s * 0.21, null, '#85b05988', 1.2);
-
-      // Живые пучки травы и мелкие тёплые цветочки вне центральной дороги
-      for (let i = 0; i < 48; i++) {
-        const gx = hash01(i * 3.7 + 1.3) * 4.92 + 0.04;
-        const gy = 0.2 + hash01(i * 5.9 + 2.7) * (units - 0.5);
-        if (gy > 0.78 && gy < 10.9 && gx > 1.88 && gx < 3.12) continue;
-        const px = ox + gx * s, py = oy + gy * s;
-        const kind = i % 6;
-        if (kind < 4) {
-          cx.strokeStyle = i % 2 ? '#4d7330' : '#7ead56';
-          cx.lineWidth = Math.max(1, s * 0.03);
-          cx.lineCap = 'round';
-          cx.beginPath();
-          cx.moveTo(px - s * 0.055, py + s * 0.035); cx.lineTo(px - s * 0.025, py - s * 0.065);
-          cx.moveTo(px, py + s * 0.04); cx.lineTo(px + s * 0.045, py - s * 0.055);
-          cx.stroke();
-        } else {
-          const fc = ['#fff5c4', '#ffd77a', '#f2f7d8'][i % 3];
-          cx.fillStyle = fc;
-          cx.beginPath(); cx.arc(px, py, Math.max(1.2, s * 0.04), 0, Math.PI * 2); cx.fill();
-          cx.fillStyle = '#d49a28';
-          cx.beginPath(); cx.arc(px, py, Math.max(0.6, s * 0.016), 0, Math.PI * 2); cx.fill();
-        }
+      // Перекрытие внутренней светлой кромкой поверх швов фестонов
+      for (let y = gY + s * 0.24; y < gY + gH - s * 0.2; y += s * stepV) {
+        const i = Math.round(y * 10);
+        const rx = s * (0.06 + hash01(i * 3.1) * 0.038);
+        const ry = s * (0.125 + hash01(i * 5.3) * 0.072);
+        cx.fillStyle = hash01(i * 7.7) > 0.45 ? '#7ca850' : '#739f49';
+        cx.beginPath(); cx.ellipse(gX + s * 0.02, y, rx, ry, 0, 0, Math.PI * 2); cx.fill();
+        cx.beginPath(); cx.ellipse(gX + gW - s * 0.02, y, rx, ry, 0, 0, Math.PI * 2); cx.fill();
+      }
+      for (let x = gX + s * 0.26; x < gX + gW - s * 0.22; x += s * 0.42) {
+        const i = Math.round(x * 10);
+        const rx = s * (0.125 + hash01(i * 4.1) * 0.064);
+        const ry = s * (0.054 + hash01(i * 6.7) * 0.03);
+        cx.fillStyle = hash01(i * 9.1) > 0.45 ? '#84b156' : '#6c9544';
+        if (!isBattle) { cx.beginPath(); cx.ellipse(x, gY + s * 0.02, rx, ry, 0, 0, Math.PI * 2); cx.fill(); }
+        cx.beginPath(); cx.ellipse(x, gY + gH - s * 0.02, rx, ry, 0, 0, Math.PI * 2); cx.fill();
       }
 
-      // 2. Тёплые рисованные площадки под башни с мягкой фаской и мшистым краем
+      // Маленькие острые 2–3-листовые пучки травы, торчащие наружу по периметру
+      const tuftLw = Math.max(0.9, s * 0.026);
+      for (let i = 0; i < 14; i++) {
+        const ty = gY + s * (0.45 + (i / 13) * (units - 1.0));
+        if (i % 2 === 0) drawGrassTuft(gX - s * 0.035, ty, s * 0.85, i % 4 === 0 ? '#5c8437' : '#85b357', tuftLw);
+        if (i % 2 === 1) drawGrassTuft(gX + gW + s * 0.035, ty, s * 0.85, i % 3 === 0 ? '#5c8437' : '#85b357', tuftLw);
+      }
+      for (let i = 0; i < 7; i++) {
+        const tx = gX + s * (0.4 + (i / 6) * 4.2);
+        if (!isBattle && Math.abs(tx - 2.5 * s) > s * 0.8) drawGrassTuft(tx, gY - s * 0.02, s * 0.82, '#7da951', tuftLw);
+        drawGrassTuft(tx, gY + gH + s * 0.01, s * 0.78, '#537732', tuftLw);
+      }
+
+      // 2. Мягкие акварельные плитки под башни (без жёстких контуров)
       for (let c = 0; c < 10; c++) {
         const ry = top + c * s;
         for (const k of [0, 1, 3, 4]) {
           const x = ox + k * s, near = k === 1 || k === 3;
-          const pad = s * 0.052, sz = s * 0.896, rad = s * 0.115;
-          // Мягкая тень справа-снизу
-          rr(x + pad + s * 0.02, ry + pad + s * 0.026, sz, sz, rad, 'rgba(42, 62, 22, 0.32)');
-          // Базовая травяная плита
-          const baseCol = near ? '#9ec36d' : '#8db45e';
-          rr(x + pad, ry + pad, sz, sz, rad, baseCol, '#5e8238', Math.max(1, s * 0.026));
+          const pad = s * 0.056, sz = s * 0.888, rad = s * 0.125;
+          const baseCol = near ? '#92bc64' : '#86b059';
+          // Едва заметная моховая тень справа-снизу
+          rr(x + pad + s * 0.016, ry + pad + s * 0.02, sz, sz, rad, 'rgba(64, 96, 36, 0.24)');
+          // Акварельная травяная плитка с мягким градиентом
+          const tg = cx.createLinearGradient(x + pad, ry + pad, x + pad + sz, ry + pad + sz);
+          tg.addColorStop(0, near ? '#9fc870' : '#92bb64');
+          tg.addColorStop(0.55, baseCol);
+          tg.addColorStop(1, near ? '#82ab55' : '#769f4b');
+          rr(x + pad, ry + pad, sz, sz, rad, tg, 'rgba(72, 108, 40, 0.24)', Math.max(0.75, s * 0.018));
           // Мягкий верхне-левый солнечный блик
-          cx.strokeStyle = 'rgba(255, 252, 220, 0.32)';
-          cx.lineWidth = Math.max(1, s * 0.028);
+          cx.strokeStyle = 'rgba(205, 232, 152, 0.34)';
+          cx.lineWidth = Math.max(1, s * 0.03);
           cx.lineCap = 'round';
           cx.beginPath();
-          cx.moveTo(x + pad + rad * 0.9, ry + pad + sz * 0.045);
-          cx.lineTo(x + pad + sz - rad * 0.8, ry + pad + sz * 0.045);
-          cx.moveTo(x + pad + sz * 0.045, ry + pad + rad * 0.9);
-          cx.lineTo(x + pad + sz * 0.045, ry + pad + sz - rad * 0.8);
+          cx.moveTo(x + pad + rad * 0.9, ry + pad + sz * 0.048);
+          cx.lineTo(x + pad + sz - rad * 0.85, ry + pad + sz * 0.048);
+          cx.moveTo(x + pad + sz * 0.048, ry + pad + rad * 0.9);
+          cx.lineTo(x + pad + sz * 0.048, ry + pad + sz - rad * 0.85);
           cx.stroke();
-          // Едва заметная нижне-правая тень фаски
-          cx.strokeStyle = 'rgba(48, 72, 24, 0.22)';
+          // Мягкое нижне-правое мшистое затенение
+          cx.strokeStyle = 'rgba(72, 108, 40, 0.28)';
           cx.beginPath();
-          cx.moveTo(x + pad + rad * 0.85, ry + pad + sz * 0.955);
-          cx.lineTo(x + pad + sz - rad * 0.85, ry + pad + sz * 0.955);
+          cx.moveTo(x + pad + rad * 0.85, ry + pad + sz * 0.952);
+          cx.lineTo(x + pad + sz - rad * 0.85, ry + pad + sz * 0.952);
+          cx.moveTo(x + pad + sz * 0.952, ry + pad + rad * 0.85);
+          cx.lineTo(x + pad + sz * 0.952, ry + pad + sz - rad * 0.85);
           cx.stroke();
-          // Лёгкие травинки по углам плиты (без шума в центре)
-          const seed = c * 11 + k * 7;
-          if (hash01(seed) > 0.35) {
-            const tx = x + pad + sz * (hash01(seed + 1) > 0.5 ? 0.16 : 0.82);
-            const ty = ry + pad + sz * (hash01(seed + 2) > 0.5 ? 0.18 : 0.82);
-            cx.strokeStyle = 'rgba(84, 120, 42, 0.45)';
-            cx.lineWidth = Math.max(0.9, s * 0.022);
-            cx.beginPath();
-            cx.moveTo(tx - s * 0.03, ty + s * 0.02); cx.lineTo(tx - s * 0.01, ty - s * 0.04);
-            cx.moveTo(tx + s * 0.01, ty + s * 0.025); cx.lineTo(tx + s * 0.035, ty - s * 0.03);
-            cx.stroke();
-          }
         }
       }
 
-      // 3. Чистая охристая грунтовая дорога (без серых овальных камней!)
-      const rx0 = ox + 2 * s, rH = s * 10;
-      const roadGrad = cx.createLinearGradient(rx0, 0, rx0 + s, 0);
-      roadGrad.addColorStop(0, '#a6824d');
-      roadGrad.addColorStop(0.14, '#caa56d');
-      roadGrad.addColorStop(0.5, '#d3af76');
-      roadGrad.addColorStop(0.86, '#caa56d');
-      roadGrad.addColorStop(1, '#a6824d');
-      cx.fillStyle = roadGrad;
-      cx.fillRect(rx0, top, s, rH);
+      // 3. Деликатные 3-листовые пучки травы (\|/) и 5-лепестковые кремовые цветочки
+      const decoSeeds = [
+        [0.14, 1.15, 't'], [4.86, 1.45, 't'], [0.22, 3.05, 'f'], [4.76, 3.65, 't'],
+        [0.18, 5.25, 't'], [4.82, 5.85, 'f'], [0.16, 7.65, 'f'], [4.78, 7.25, 't'],
+        [0.24, 9.45, 't'], [4.74, 9.15, 't'], [1.15, 2.22, 't'], [3.85, 2.75, 'f'],
+        [1.18, 4.78, 'f'], [3.78, 4.22, 't'], [1.12, 6.72, 't'], [3.82, 6.32, 'f'],
+        [1.16, 8.74, 'f'], [3.84, 8.28, 't'], [0.58, 0.45, 'f'], [4.42, 0.48, 't'],
+        [0.82, 0.56, 't'], [4.12, 0.42, 'f'], [1.55, 0.52, 't'], [3.48, 0.54, 't'],
+        [0.32, 6.12, 't'], [4.62, 2.22, 'f'], [0.42, 8.28, 'f'], [4.54, 4.82, 't'],
+      ];
+      for (let i = 0; i < decoSeeds.length; i++) {
+        const [gx, gy, kind] = decoSeeds[i];
+        if (isBattle && gy < 0.88) continue;
+        const px = ox + gx * s, py = oy + gy * s;
+        if (kind === 't') {
+          drawGrassTuft(px, py, s * 0.72, i % 2 ? 'rgba(72, 108, 40, 0.56)' : 'rgba(98, 138, 54, 0.54)', Math.max(0.85, s * 0.022));
+        } else {
+          drawWildflower(px, py, s * 0.92);
+        }
+      }
 
-      // Мягкие вертикальные колеи от повозок и сапог
+      // 4. Тёплая песчано-охристая мощёная дорога (#cda971 / #c39e66)
+      const rx0 = ox + 2 * s;
+      const roadTop = isBattle ? oy + s * 0.16 : oy + s * 0.04;
+      const roadBot = top + s * 10.22;
+      const rH = roadBot - roadTop;
+
+      const roadGrad = cx.createLinearGradient(rx0, 0, rx0 + s, 0);
+      roadGrad.addColorStop(0, '#ae8a54');
+      roadGrad.addColorStop(0.14, '#c39e66');
+      roadGrad.addColorStop(0.5, '#cda971');
+      roadGrad.addColorStop(0.86, '#c39e66');
+      roadGrad.addColorStop(1, '#ae8a54');
+      cx.fillStyle = roadGrad;
+      cx.fillRect(rx0, roadTop, s, rH);
+
+      // Мягкие органичные колеи
       const rutW = s * 0.16;
       const drawRut = rcx => {
         const rg = cx.createLinearGradient(rcx - rutW, 0, rcx + rutW, 0);
         rg.addColorStop(0, 'rgba(184, 145, 88, 0)');
-        rg.addColorStop(0.5, 'rgba(166, 124, 68, 0.36)');
+        rg.addColorStop(0.5, 'rgba(160, 120, 66, 0.30)');
         rg.addColorStop(1, 'rgba(184, 145, 88, 0)');
         cx.fillStyle = rg;
-        cx.fillRect(rcx - rutW, top, rutW * 2, rH);
+        cx.fillRect(rcx - rutW, roadTop, rutW * 2, rH);
       };
       drawRut(rx0 + s * 0.27);
       drawRut(rx0 + s * 0.73);
 
-      // Мягкое земляное затенение по левой и правой кромкам дороги
-      const edgeW = s * 0.17;
-      const lg = cx.createLinearGradient(rx0, 0, rx0 + edgeW, 0);
-      lg.addColorStop(0, 'rgba(92, 68, 34, 0.36)');
-      lg.addColorStop(1, 'rgba(125, 97, 54, 0)');
-      cx.fillStyle = lg;
-      cx.fillRect(rx0, top, edgeW, rH);
-      const rg2 = cx.createLinearGradient(rx0 + s - edgeW, 0, rx0 + s, 0);
-      rg2.addColorStop(0, 'rgba(125, 97, 54, 0)');
-      rg2.addColorStop(1, 'rgba(92, 68, 34, 0.36)');
-      cx.fillStyle = rg2;
-      cx.fillRect(rx0 + s - edgeW, top, edgeW, rH);
-
-      // Тонкая органичная травяная бровка по бокам дороги
-      cx.strokeStyle = 'rgba(72, 98, 38, 0.55)';
-      cx.lineWidth = Math.max(1.2, s * 0.03);
-      cx.beginPath();
-      cx.moveTo(rx0, top); cx.lineTo(rx0, top + rH);
-      cx.moveTo(rx0 + s, top); cx.lineTo(rx0 + s, top + rH);
-      cx.stroke();
-
-      // Редкие мелкие органичные песчинки и тёплые крапинки
-      for (let i = 0; i < 28; i++) {
-        const px = rx0 + (0.14 + hash01(i * 8.1 + 7) * 0.72) * s;
-        const py = top + (0.15 + hash01(i * 4.3 + 5) * 9.7) * s;
-        const rad = Math.max(0.9, s * (0.018 + hash01(i * 2.1 + 3) * 0.022));
-        ell(px, py, rad * 1.2, rad, i % 3 === 0 ? 'rgba(240, 214, 162, 0.42)' : 'rgba(138, 102, 54, 0.32)');
+      // Мягкие неправильные тёплые бордюрные камешки, органично вплавленные в край травы
+      for (let i = 0; i < 44; i++) {
+        const side = i % 2 === 0 ? 0 : 1;
+        const row = Math.floor(i / 2);
+        const py = roadTop + (row + 0.3 + hash01(i * 4.7) * 0.45) * (rH / 22);
+        if (py > roadBot - s * 0.12) continue;
+        const px = side === 0 ? rx0 + s * (0.04 + hash01(i * 3.1) * 0.08) : rx0 + s * (0.96 - hash01(i * 2.9) * 0.08);
+        const rrx = s * (0.065 + hash01(i * 5.1) * 0.048);
+        const rry = s * (0.095 + hash01(i * 6.3) * 0.075);
+        cx.save();
+        cx.translate(px, py);
+        cx.rotate((hash01(i * 8.1) - 0.5) * 0.45);
+        ell(0, 0, rrx, rry, i % 3 === 0 ? 'rgba(176, 141, 88, 0.55)' : 'rgba(154, 121, 74, 0.48)', 'rgba(104, 78, 42, 0.22)', Math.max(0.6, s * 0.015));
+        cx.restore();
       }
 
-      // Чистые светло-кремовые стрелки-шевроны направления вниз по дороге
+      // Лёгкие светлые песчинки и гладкая галька внутри дороги
+      for (let i = 0; i < 36; i++) {
+        const px = rx0 + (0.16 + hash01(i * 7.3 + 4) * 0.68) * s;
+        const py = roadTop + (0.12 + hash01(i * 4.1 + 9) * (rH / s - 0.24)) * s;
+        const rad = Math.max(1.0, s * (0.02 + hash01(i * 2.7 + 1) * 0.028));
+        ell(px, py, rad * 1.35, rad * 0.9, i % 3 === 0 ? 'rgba(244, 222, 174, 0.48)' : i % 3 === 1 ? 'rgba(176, 138, 84, 0.34)' : 'rgba(146, 110, 62, 0.26)');
+      }
+
+      // Мягкая тонкая тень по границам дороги
+      const edgeW = s * 0.12;
+      const lg = cx.createLinearGradient(rx0, 0, rx0 + edgeW, 0);
+      lg.addColorStop(0, 'rgba(84, 62, 30, 0.30)');
+      lg.addColorStop(1, 'rgba(125, 97, 54, 0)');
+      cx.fillStyle = lg;
+      cx.fillRect(rx0, roadTop, edgeW, rH);
+      const rg2 = cx.createLinearGradient(rx0 + s - edgeW, 0, rx0 + s, 0);
+      rg2.addColorStop(0, 'rgba(125, 97, 54, 0)');
+      rg2.addColorStop(1, 'rgba(84, 62, 30, 0.30)');
+      cx.fillStyle = rg2;
+      cx.fillRect(rx0 + s - edgeW, roadTop, edgeW, rH);
+
+      // Чёткие светло-кремовые стрелки-шевроны направления вниз по дороге
       cx.lineCap = 'round';
       cx.lineJoin = 'round';
       for (let c = 1; c < 10; c += 2) {
         const ax = rx0 + s * 0.5, ay = top + c * s;
-        cx.strokeStyle = 'rgba(84, 62, 30, 0.25)';
+        cx.strokeStyle = 'rgba(84, 62, 30, 0.24)';
         cx.lineWidth = Math.max(2, s * 0.068);
         cx.beginPath();
         cx.moveTo(ax - s * 0.16, ay - s * 0.06); cx.lineTo(ax, ay + s * 0.12); cx.lineTo(ax + s * 0.16, ay - s * 0.06);
         cx.stroke();
-        cx.strokeStyle = 'rgba(255, 248, 224, 0.68)';
+        cx.strokeStyle = 'rgba(255, 249, 228, 0.72)';
         cx.lineWidth = Math.max(1.5, s * 0.052);
         cx.beginPath();
         cx.moveTo(ax - s * 0.16, ay - s * 0.08); cx.lineTo(ax, ay + s * 0.1); cx.lineTo(ax + s * 0.16, ay - s * 0.08);
@@ -663,80 +783,83 @@ const Render = (function () {
     return terrainCache;
   }
 
+  // Чёткая гранёная плашка-лента команды («Ваше поле» / «Соперник»)
+  function drawTeamRibbon(R, text, px, py, s, col, outC) {
+    const rw = s * 2.18, rh = s * 0.44, ch = s * 0.14;
+    const x0 = px - rw / 2, x1 = px + rw / 2, y0 = py - rh / 2, y1 = py + rh / 2;
+    const ribbonPts = (dy) => [
+      [x0 + ch, y0 + dy], [x1 - ch, y0 + dy], [x1, py + dy],
+      [x1 - ch, y1 + dy], [x0 + ch, y1 + dy], [x0, py + dy],
+    ];
+    poly(ribbonPts(s * 0.04), 'rgba(18, 22, 12, 0.42)');
+    poly(ribbonPts(0), col, outC, Math.max(1.3, s * 0.03));
+    // Светлая верхняя фаска
+    cx.save();
+    cx.beginPath();
+    ribbonPts(0).forEach((p, i) => i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]));
+    cx.closePath();
+    cx.clip();
+    cx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+    cx.fillRect(x0, y0, rw, rh * 0.44);
+    cx.restore();
+    cx.fillStyle = '#fffaf0';
+    cx.font = `700 ${Math.max(9.5, s * 0.25)}px Rubik`;
+    cx.textAlign = 'center';
+    cx.textBaseline = 'middle';
+    if (!R.hor) T(R, text, px, py + 0.5);
+    else poly([[px - s * 0.16, py - s * 0.08], [px + s * 0.16, py - s * 0.08], [px, py + s * 0.12]], '#fffaf0');
+  }
+
   // ------------------------------------------------------------ поле, дорога, северные врата
   function drawStreet(R, now, state, rm, dtSim) {
     const { g, sel, previewType } = state;
     const s = R.cs, si = R.si, side = g.sides[si], W = s * 5, mine = si === 0;
+    const isBattle = g.phase === 'day';
     const dpr = typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1;
 
-    // 1. Кэшированный живописный фон: луг, площадки под башни, гладкая охристая дорога
-    const tc = getTerrainCache(s, R.units, dpr);
+    // 1. Кэшированный живописный фон: луг с фестонами, цветами, акварельными плитками и охристой дорогой
+    const tc = getTerrainCache(s, R.units, dpr, isBattle);
     cx.drawImage(tc.canvas, R.ox - tc.padX, R.oy - tc.padY, W + tc.padX * 2, s * R.units + tc.padY * 2);
 
-    // 2. Северные врата появления врагов (R.oy .. R.top) с тёмным контуром #35291e
-    const gateY = R.oy + s * 0.08, gateH = R.top - gateY + s * 0.03;
-    const outC = '#35291e', outW = Math.max(1.6, s * 0.038);
-    // Каменные крылья стены слева и справа от дороги с мягкой тенью и кладкой
-    rr(R.ox + s * 0.06, gateY + s * 0.25, s * 1.9, gateH - s * 0.19, s * 0.06, 'rgba(30,22,12,0.32)');
-    rr(R.ox + s * 3.04, gateY + s * 0.25, s * 1.9, gateH - s * 0.19, s * 0.06, 'rgba(30,22,12,0.32)');
-    rr(R.ox + s * 0.06, gateY + s * 0.2, s * 1.9, gateH - s * 0.19, s * 0.06, '#a99f8e', outC, outW);
-    rr(R.ox + s * 3.04, gateY + s * 0.2, s * 1.9, gateH - s * 0.19, s * 0.06, '#a99f8e', outC, outW);
-    // Верхняя освещённая фаска и швы кладки
-    cx.fillStyle = 'rgba(235, 226, 206, 0.45)';
-    cx.fillRect(R.ox + s * 0.11, gateY + s * 0.23, s * 1.8, s * 0.1);
-    cx.fillRect(R.ox + s * 3.09, gateY + s * 0.23, s * 1.8, s * 0.1);
-    cx.strokeStyle = 'rgba(53, 41, 30, 0.35)';
-    cx.lineWidth = Math.max(0.8, s * 0.02);
-    for (const bx of [0.55, 1.05, 1.52, 3.52, 4.02, 4.48]) {
-      cx.beginPath(); cx.moveTo(R.ox + s * bx, gateY + s * 0.33); cx.lineTo(R.ox + s * bx, R.top + s * 0.01); cx.stroke();
-    }
-    // Зубцы на крыльях
-    for (const mx of [0.16, 0.62, 1.08, 1.54, 3.16, 3.62, 4.08, 4.54]) {
-      rr(R.ox + s * mx, gateY + s * 0.12, s * 0.26, s * 0.17, s * 0.03, '#cfc6b5', outC, Math.max(1.1, s * 0.026));
-      cx.fillStyle = 'rgba(255,250,235,0.4)';
-      cx.fillRect(R.ox + s * (mx + 0.03), gateY + s * 0.145, s * 0.2, s * 0.045);
-    }
-    // Арочный каменный туннель строго над дорогой (k=2)
-    rr(R.ox + s * 1.86, gateY + s * 0.1, s * 1.28, gateH - s * 0.05, s * 0.12, '#968d7d', outC, Math.max(1.8, s * 0.04));
-    cx.fillStyle = '#c2b9a7';
-    cx.fillRect(R.ox + s * 1.92, gateY + s * 0.13, s * 1.16, s * 0.09);
-    // Глубокий тёмный вход арки
-    const ax = R.ox + s * 2.5, ay = gateY + gateH - s * 0.04, ar = s * 0.42;
-    const archGrad = cx.createLinearGradient(0, ay - ar, 0, R.top + s * 0.03);
-    archGrad.addColorStop(0, '#120d08');
-    archGrad.addColorStop(1, '#2f2419');
-    cx.fillStyle = archGrad;
-    cx.beginPath();
-    cx.arc(ax, ay, ar, Math.PI, 0, false);
-    cx.lineTo(ax + ar, R.top + s * 0.03);
-    cx.lineTo(ax - ar, R.top + s * 0.03);
-    cx.closePath();
-    cx.fill();
-    // Поднятая железная решётка (герса) внутри арки
-    cx.save();
-    cx.clip();
-    cx.strokeStyle = 'rgba(92, 98, 108, 0.72)';
-    cx.lineWidth = Math.max(1, s * 0.026);
-    for (let i = -2; i <= 2; i++) {
-      const lx = ax + i * s * 0.14;
-      cx.beginPath(); cx.moveTo(lx, ay - ar); cx.lineTo(lx, ay - s * 0.18); cx.stroke();
-    }
-    cx.beginPath(); cx.moveTo(ax - ar, ay - s * 0.25); cx.lineTo(ax + ar, ay - s * 0.25); cx.stroke();
-    cx.restore();
-    // Рельефный контур каменной арки
-    cx.strokeStyle = '#d4cbb8'; cx.lineWidth = Math.max(1.4, s * 0.046);
-    cx.beginPath(); cx.arc(ax, ay, ar + s * 0.02, Math.PI * 1.04, Math.PI * 1.96, false); cx.stroke();
-    cx.strokeStyle = outC; cx.lineWidth = Math.max(1.2, s * 0.028);
-    cx.beginPath(); cx.arc(ax, ay, ar, Math.PI, 0, false); cx.stroke();
+    const outC = '#35291e', ec = SIDEC[si];
+    if (isBattle) {
+      if (atlasReady && RECTS.north_gate) {
+        // Мягкая тень под аркой ворот на входе дороги
+        const ax = R.ox + s * 2.5, ay = R.top + s * 0.04;
+        const archG = cx.createLinearGradient(0, R.oy + s * 0.12, 0, R.top + s * 0.28);
+        archG.addColorStop(0, 'rgba(32, 24, 14, 0.34)');
+        archG.addColorStop(1, 'rgba(32, 24, 14, 0)');
+        cx.fillStyle = archG;
+        cx.fillRect(ax - s * 0.52, R.oy + s * 0.12, s * 1.04, s * 0.92);
 
-    // Плашка команды на шапке врат
-    const ec = SIDEC[si];
-    rr(R.ox + s * 1.52, R.oy + s * 0.05, s * 1.96, s * 0.44, s * 0.22, 'rgba(26,18,10,0.32)');
-    rr(R.ox + s * 1.52, R.oy + s * 0.03, s * 1.96, s * 0.44, s * 0.22, ec, outC, Math.max(1.3, s * 0.03));
-    rr(R.ox + s * 1.58, R.oy + s * 0.07, s * 1.84, s * 0.15, s * 0.08, 'rgba(255,255,255,0.18)');
-    cx.fillStyle = '#fff'; cx.font = `700 ${Math.max(9, s * 0.25)}px Rubik`; cx.textAlign = 'center'; cx.textBaseline = 'middle';
-    if (!R.hor) T(R, mine ? 'Ваше поле' : 'Соперник', R.ox + s * 2.5, R.oy + s * 0.255);
-    else poly([[R.ox + s * 2.32, R.oy + s * 0.16], [R.ox + s * 2.68, R.oy + s * 0.16], [R.ox + s * 2.5, R.oy + s * 0.36]], '#fff');
+        // Реальный спрайт северных врат, обрезанный по чистой стене без краевых артефактов
+        const gateH = W * (75 / 353);
+        const gateTop = R.top + s * 0.14 - gateH;
+        drawSprite('north_gate', cx, R.ox - s * 0.04, gateTop, W + s * 0.08, gateH);
+      } else {
+        // Запасной процедурный вариант, если атлас ещё не загружен
+        const gateY = R.oy + s * 0.08, gateH = R.top - gateY + s * 0.03;
+        const outW = Math.max(1.6, s * 0.038);
+        rr(R.ox + s * 0.06, gateY + s * 0.25, s * 1.9, gateH - s * 0.19, s * 0.06, 'rgba(30,22,12,0.32)');
+        rr(R.ox + s * 3.04, gateY + s * 0.25, s * 1.9, gateH - s * 0.19, s * 0.06, 'rgba(30,22,12,0.32)');
+        rr(R.ox + s * 0.06, gateY + s * 0.2, s * 1.9, gateH - s * 0.19, s * 0.06, '#a99f8e', outC, outW);
+        rr(R.ox + s * 3.04, gateY + s * 0.2, s * 1.9, gateH - s * 0.19, s * 0.06, '#a99f8e', outC, outW);
+        for (const mx of [0.16, 0.62, 1.08, 1.54, 3.16, 3.62, 4.08, 4.54]) {
+          rr(R.ox + s * mx, gateY + s * 0.12, s * 0.26, s * 0.17, s * 0.03, '#cfc6b5', outC, Math.max(1.1, s * 0.026));
+        }
+        rr(R.ox + s * 1.86, gateY + s * 0.1, s * 1.28, gateH - s * 0.05, s * 0.12, '#968d7d', outC, Math.max(1.8, s * 0.04));
+        const ax = R.ox + s * 2.5, ay = gateY + gateH - s * 0.04, ar = s * 0.42;
+        cx.fillStyle = '#1f1710';
+        cx.beginPath(); cx.arc(ax, ay, ar, Math.PI, 0, false); cx.lineTo(ax + ar, R.top + s * 0.03); cx.lineTo(ax - ar, R.top + s * 0.03); cx.closePath(); cx.fill();
+        cx.strokeStyle = outC; cx.lineWidth = Math.max(1.2, s * 0.028);
+        cx.beginPath(); cx.arc(ax, ay, ar, Math.PI, 0, false); cx.stroke();
+      }
+      // Гранёная плашка команды над аркой врат
+      drawTeamRibbon(R, mine ? 'Ваше поле' : 'Соперник', R.ox + s * 2.5, R.oy + s * 0.05, s, ec, outC);
+    } else {
+      // Утренняя подготовка: без тяжёлой стены, аккуратная синяя лента на верхнем краю луга
+      drawTeamRibbon(R, mine ? 'Ваше поле' : 'Соперник', R.ox + s * 2.5, R.oy + s * 0.03, s, ec, outC);
+    }
 
     // 4. Выделенная клетка, дальность существующей башни и превью постройки
     const selShop = mine && sel && g.phase === 'morning' ? C.shopAt(side, sel.col, sel.side, sel.row) : null;
@@ -1330,19 +1453,129 @@ const Render = (function () {
 
   // ------------------------------------------------------------ замок Короля с визуальными улучшениями
   function drawCouncil(R, side, si, g) {
-    const s = R.cs, y0 = R.cb + s * 0.12, c = SIDEC[si], comp = g.phase !== 'day', h = comp ? s * 1.12 : s * 2.0;
+    const s = R.cs, c = SIDEC[si], comp = g.phase !== 'day', W = s * 5;
     const upg = side.upg || { authority: 0, reception: 0, heralds: 0 };
     const authLv = upg.authority || 0, recLv = upg.reception || 0, herLv = upg.heralds || 0;
+    const castleKey = comp ? 'castle_prep' : (si === 0 ? 'castle_blue' : 'castle_red');
+    const useSprite = atlasReady && !!RECTS[castleKey];
+
+    if (useSprite) {
+      const y0 = R.cb - s * (comp ? 0.08 : 0.06);
+      const cw = W;
+      const ch = comp ? cw * (101 / 312) : cw * (140 / 328);
+      const kx = R.ox + s * 2.5;
+
+      // Мягкая контактная тень под основанием замка
+      rr(R.ox + s * 0.08, y0 + ch - s * 0.16, W - s * 0.16, s * 0.22, s * 0.1, 'rgba(14, 18, 8, 0.36)');
+
+      // Реальный спрайт замка (без краевых артефактов обрезки)
+      drawSprite(castleKey, cx, R.ox, y0, cw, ch);
+
+      // Аккуратные акценты улучшений Короля (не перекрывают надпись «Король» и деревянную дверь)
+      if (!comp) {
+        // authority 1–3: мягкие золотые блики / кайма вдоль зубцов стены
+        if (authLv > 0) {
+          cx.save();
+          const glints = [
+            [0.21, 0.17], [0.27, 0.17], [0.73, 0.17], [0.79, 0.17],
+            [0.40, 0.09], [0.60, 0.09], [0.33, 0.17], [0.67, 0.17],
+          ];
+          const count = authLv === 1 ? 4 : authLv === 2 ? 6 : 8;
+          cx.strokeStyle = authLv >= 3 ? 'rgba(255, 224, 108, 0.85)' : 'rgba(244, 198, 72, 0.62)';
+          cx.lineWidth = Math.max(1.2, s * 0.032);
+          cx.beginPath();
+          cx.moveTo(R.ox + cw * 0.37, y0 + ch * 0.095);
+          cx.lineTo(R.ox + cw * 0.63, y0 + ch * 0.095);
+          cx.stroke();
+          for (let i = 0; i < count; i++) {
+            const [gx, gy] = glints[i];
+            const px = R.ox + cw * gx, py = y0 + ch * gy;
+            const gr = Math.max(1.6, s * (0.042 + authLv * 0.008));
+            ell(px, py, gr * 1.9, gr * 1.9, 'rgba(255, 224, 112, 0.28)');
+            ell(px, py, gr * 0.72, gr * 0.72, '#fff5be');
+          }
+          cx.restore();
+        }
+        // reception 1–3: тёплое золотистое сияние вокруг короны
+        if (recLv > 0) {
+          const cy = y0 + ch * 0.285;
+          const hr = s * (0.36 + recLv * 0.09);
+          const gr = cx.createRadialGradient(kx, cy, s * 0.04, kx, cy, hr);
+          gr.addColorStop(0, `rgba(255, 245, 186, ${0.28 + recLv * 0.1})`);
+          gr.addColorStop(0.55, `rgba(245, 198, 72, ${0.14 + recLv * 0.05})`);
+          gr.addColorStop(1, 'rgba(245, 198, 72, 0)');
+          cx.fillStyle = gr;
+          cx.beginPath(); cx.arc(kx, cy, hr, 0, Math.PI * 2); cx.fill();
+        }
+        // heralds 1–3: светящиеся изумрудные кристаллы у внутренних оснований башенок
+        if (herLv > 0) {
+          for (let i = 0; i < herLv; i++) {
+            const gy = y0 + ch * (0.72 + i * 0.09);
+            const gxL = R.ox + cw * (0.19 + (i % 2) * 0.032);
+            const gxR = R.ox + cw * (0.81 - (i % 2) * 0.032);
+            const gr = Math.max(2.6, s * 0.082);
+            for (const gx of [gxL, gxR]) {
+              ell(gx, gy, gr * 1.65, gr * 1.65, 'rgba(89, 242, 152, 0.28)');
+              poly([[gx, gy - gr], [gx + gr * 0.72, gy], [gx, gy + gr], [gx - gr * 0.72, gy]], '#5bf59c', '#184a2d', 1);
+            }
+          }
+        }
+      } else {
+        // Утренние ненавязчивые акценты улучшений Короля
+        if (recLv > 0) {
+          const cy = y0 + ch * 0.36;
+          const hr = s * (0.34 + recLv * 0.08);
+          const gr = cx.createRadialGradient(kx, cy, s * 0.04, kx, cy, hr);
+          gr.addColorStop(0, `rgba(255, 245, 186, ${0.26 + recLv * 0.1})`);
+          gr.addColorStop(1, 'rgba(245, 198, 72, 0)');
+          cx.fillStyle = gr;
+          cx.beginPath(); cx.arc(kx, cy, hr, 0, Math.PI * 2); cx.fill();
+        }
+        if (herLv > 0) {
+          for (let i = 0; i < herLv; i++) {
+            const gy = y0 + ch * (0.58 + i * 0.11);
+            const gr = Math.max(2.4, s * 0.075);
+            for (const gx of [R.ox + cw * 0.22, R.ox + cw * 0.78]) {
+              ell(gx, gy, gr * 1.5, gr * 1.5, 'rgba(89, 242, 152, 0.24)');
+              poly([[gx, gy - gr], [gx + gr * 0.7, gy], [gx, gy + gr], [gx - gr * 0.7, gy]], '#5bf59c', '#184a2d', 0.9);
+            }
+          }
+        }
+      }
+
+      const cn = side.council;
+      if (comp || !cn) return;
+
+      // Прорвавшиеся враги: аккуратная полоса выше деревянной двери и ниже подписи «Король»
+      const q = (cn.serving ? [cn.serving] : []).concat(cn.queue), rad = s * 0.1;
+      q.slice(0, 14).forEach((b, i) => {
+        const col = i % 7, row = Math.floor(i / 7);
+        const x = R.ox + s * (1.36 + col * 0.38);
+        const y = y0 + ch * (0.60 + row * 0.105);
+        cx.beginPath(); cx.arc(x, y, rad, 0, Math.PI * 2); cx.fillStyle = BC[b.type]; cx.fill(); cx.strokeStyle = '#ff4a3a'; cx.lineWidth = 1.6; cx.stroke();
+        if (i === 0 && cn.serving) { cx.beginPath(); cx.arc(x, y, rad + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - cn.left / cn.total)); cx.strokeStyle = '#f0bd2e'; cx.lineWidth = 2.4; cx.stroke(); }
+      });
+      if (q.length > 14) { cx.fillStyle = '#2a1d12'; cx.font = `700 ${Math.max(9.5, s * 0.22)}px Rubik`; T(R, '+' + (q.length - 14), R.ox + s * 4.18, y0 + ch * 0.65); }
+
+      // Статусная плашка по центру между «Король» и дверью
+      const badgeY = y0 + ch * 0.64;
+      if (cn.final != null && !cn.done) {
+        drawStatusPill(R, 'Последний бой: ' + Math.ceil(cn.final) + ' с', kx, badgeY, s, '#2a1414e8', '#ff8a7aaa', '#ffd9d2');
+      } else if (cn.done) {
+        drawStatusPill(R, 'Волна отбита', kx, badgeY, s, '#1d2a14e8', '#7ccf6aaa', '#e9ffd9');
+      }
+      return;
+    }
+
+    // Запасной процедурный замок (если атлас ещё не загрузился)
+    const y0 = R.cb + s * 0.12, h = comp ? s * 1.12 : s * 2.0;
     const wx = R.ox + s * 0.55, wy = y0 + s * 0.12, ww = s * 3.9;
     const outC = '#35291e', outW = Math.max(1.8, s * 0.044);
 
-    // 1. Укреплённая стена с тёмным контуром, тенью и кладкой
     rr(wx + s * 0.04, wy + s * 0.06, ww, h, s * 0.1, 'rgba(26,18,10,0.34)');
     rr(wx, wy, ww, h, s * 0.1, '#b8ae9b', authLv >= 2 ? '#e0b848' : outC, authLv >= 3 ? 2.8 : outW);
-    // Внутренний двор (чуть светлее камня)
     rr(wx + s * 0.09, wy + s * 0.09, ww - s * 0.18, h - s * 0.18, s * 0.06, '#c4baa6', authLv >= 1 ? (authLv === 3 ? '#f4cc5a' : '#e3c063aa') : '#8f8574', authLv >= 3 ? 1.8 : 1);
 
-    // Горизонтальные и вертикальные швы каменной кладки
     cx.strokeStyle = 'rgba(53, 41, 30, 0.22)'; cx.lineWidth = Math.max(0.8, s * 0.018);
     const rows = comp ? 2 : 4;
     for (let r = 1; r <= rows; r++) {
@@ -1356,7 +1589,6 @@ const Render = (function () {
         }
       }
     }
-    // Зубцы вдоль верха стены с фаской
     for (let k = 0; k < 9; k++) {
       const mx = R.ox + s * (0.66 + k * 0.415);
       rr(mx, y0 + s * 0.01, s * 0.22, s * 0.17, s * 0.03, authLv >= 2 && k % 2 === 0 ? '#f0da9a' : '#ded7c6', outC, Math.max(1.1, s * 0.026));
@@ -1364,7 +1596,6 @@ const Render = (function () {
       cx.fillRect(mx + s * 0.03, y0 + s * 0.03, s * 0.16, s * 0.045);
     }
 
-    // 2. Деревянные арочные ворота с железными петлями внизу по центру
     const kx = R.ox + s * 2.5, ky = y0 + s * 0.42;
     if (!comp) {
       const gateW = s * 0.68, gateH = s * 0.44, gateBot = wy + h, gateTop = gateBot - gateH;
@@ -1375,94 +1606,27 @@ const Render = (function () {
       cx.lineTo(kx - gateW / 2, gateBot);
       cx.closePath();
       cx.fill();
-      cx.save(); cx.clip();
-      // Вертикальные доски ворот
-      cx.strokeStyle = 'rgba(34,20,10,0.65)'; cx.lineWidth = Math.max(0.9, s * 0.02);
-      for (const dx of [-0.17, 0, 0.17]) {
-        cx.beginPath(); cx.moveTo(kx + s * dx, gateTop - s * 0.12); cx.lineTo(kx + s * dx, gateBot); cx.stroke();
-      }
-      // Железные петли-скобы
-      cx.fillStyle = '#3a3f46';
-      cx.fillRect(kx - gateW / 2, gateBot - gateH * 0.35, gateW * 0.34, Math.max(2, s * 0.045));
-      cx.fillRect(kx + gateW * 0.16, gateBot - gateH * 0.35, gateW * 0.34, Math.max(2, s * 0.045));
-      cx.restore();
       cx.strokeStyle = outC; cx.lineWidth = Math.max(1.5, s * 0.036);
-      cx.beginPath();
-      cx.arc(kx, gateTop + s * 0.2, gateW / 2, Math.PI, 0, false);
-      cx.lineTo(kx + gateW / 2, gateBot);
-      cx.lineTo(kx - gateW / 2, gateBot);
-      cx.closePath();
       cx.stroke();
-      // Кольца-ручки на створках
-      ell(kx - s * 0.09, gateBot - gateH * 0.26, Math.max(1.1, s * 0.026), Math.max(1.1, s * 0.026), null, '#c8d0d8', 0.9);
-      ell(kx + s * 0.09, gateBot - gateH * 0.26, Math.max(1.1, s * 0.026), Math.max(1.1, s * 0.026), null, '#c8d0d8', 0.9);
     }
-
-    // 3. Угловые башенки с куполами цвета команды и золотым навершием
     for (const tx of [0.55, 4.45]) {
       const bx = R.ox + s * tx, by = y0 + s * 0.36;
       ell(bx + s * 0.03, by + s * 0.05, s * 0.39, s * 0.39, 'rgba(26,18,10,0.34)');
       ell(bx, by, s * 0.38, s * 0.38, authLv >= 2 ? '#d6ccb8' : '#aba18e', authLv >= 3 ? '#f4cc5a' : outC, authLv >= 3 ? 2.5 : outW);
       ell(bx, by, s * 0.24, s * 0.24, c, outC, Math.max(1.2, s * 0.028));
-      ell(bx - s * 0.06, by - s * 0.06, s * 0.075, s * 0.075, 'rgba(255,255,255,0.42)');
       ell(bx, by, Math.max(1.8, s * 0.055), Math.max(1.8, s * 0.055), '#f6cb48', '#5c3d06', 0.9);
     }
-
-    // 4. Небольшие флажки команды по бокам от короны
-    for (const dx of [-0.95, 0.95]) {
-      const fx = kx + s * dx, fy = y0 + s * 0.38;
-      cx.strokeStyle = outC; cx.lineWidth = Math.max(1.3, s * 0.035);
-      cx.beginPath(); cx.moveTo(fx, fy + s * 0.16); cx.lineTo(fx, fy - s * 0.18); cx.stroke();
-      poly([[fx, fy - s * 0.18], [fx + (dx < 0 ? -s * 0.24 : s * 0.24), fy - s * 0.1], [fx, fy - s * 0.02]], c, outC, 1);
-    }
-
-    // 5. Изумрудные кристаллы от «Лекари» (heralds 1–3)
-    if (herLv > 0) {
-      for (let i = 0; i < herLv; i++) {
-        const off = (i - (herLv - 1) / 2) * s * 0.26;
-        const gx = kx + s * 1.48 + off * 0.3, gy = y0 + s * (comp ? 0.68 : 0.72) + (i % 2) * s * 0.08;
-        const gr = s * 0.12;
-        ell(gx, gy, gr * 1.5, gr * 1.5, '#59f29833');
-        poly([[gx, gy - gr], [gx + gr * 0.72, gy], [gx, gy + gr], [gx - gr * 0.72, gy]], '#5bf59c', '#1a4f30', 1.1);
-        const lx = kx - s * 1.48 - off * 0.3;
-        ell(lx, gy, gr * 1.5, gr * 1.5, '#59f29833');
-        poly([[lx, gy - gr], [lx + gr * 0.72, gy], [lx, gy + gr], [lx - gr * 0.72, gy]], '#5bf59c', '#1a4f30', 1.1);
-      }
-    }
-
-    // 6. Сияющий золотой меч/ореол от «Меч короля» (reception 1–3)
-    if (recLv > 0) {
-      const hr = s * (0.42 + recLv * 0.07);
-      const gr = cx.createRadialGradient(kx, ky - s * 0.02, 0, kx, ky - s * 0.02, hr);
-      gr.addColorStop(0, `rgba(255,244,180,${0.42 + recLv * 0.12})`);
-      gr.addColorStop(1, 'rgba(244,197,83,0)');
-      cx.fillStyle = gr;
-      cx.beginPath(); cx.arc(kx, ky - s * 0.02, hr, 0, Math.PI * 2); cx.fill();
-      cx.strokeStyle = outC; cx.lineWidth = Math.max(2.6, s * 0.08);
-      cx.beginPath(); cx.moveTo(kx, ky - s * 0.34); cx.lineTo(kx, ky + s * 0.18); cx.stroke();
-      cx.strokeStyle = recLv >= 3 ? '#fff3a8' : '#e8eef2'; cx.lineWidth = Math.max(1.5, s * 0.046);
-      cx.beginPath(); cx.moveTo(kx, ky - s * 0.34); cx.lineTo(kx, ky + s * 0.18); cx.stroke();
-      cx.strokeStyle = '#f0bd2e'; cx.lineWidth = Math.max(1.6, s * 0.048);
-      cx.beginPath(); cx.moveTo(kx - s * 0.18, ky + s * 0.06); cx.lineTo(kx + s * 0.18, ky + s * 0.06); cx.stroke();
-    }
-
-    // 7. Детализированная золотая корона с камнями
     poly([
       [kx - s * 0.5, ky + s * 0.1], [kx - s * 0.52, ky - s * 0.16], [kx - s * 0.25, ky - s * 0.01],
       [kx, ky - s * 0.25], [kx + s * 0.25, ky - s * 0.01], [kx + s * 0.52, ky - s * 0.16],
       [kx + s * 0.5, ky + s * 0.1],
     ], '#f3c33a', outC, Math.max(1.5, s * 0.035));
     rr(kx - s * 0.5, ky + s * 0.04, s * 1.0, s * 0.09, s * 0.03, '#d7a11c', outC, Math.max(1, s * 0.025));
-    ell(kx, ky - s * 0.03, Math.max(1.5, s * 0.055), Math.max(1.5, s * 0.055), '#ff5247', '#4a0d08', 0.9);
-    ell(kx - s * 0.28, ky + s * 0.03, Math.max(1.2, s * 0.04), Math.max(1.2, s * 0.04), '#4bd2ff', '#1a3d52', 0.7);
-    ell(kx + s * 0.28, ky + s * 0.03, Math.max(1.2, s * 0.04), Math.max(1.2, s * 0.04), '#4bd2ff', '#1a3d52', 0.7);
-
     cx.fillStyle = '#2a1d12'; cx.font = `700 ${Math.max(10, s * 0.24)}px Rubik`; cx.textAlign = 'center'; cx.textBaseline = 'middle';
     if (!comp || !R.hor) T(R, 'Король', kx, ky + s * 0.34);
 
     const cn = side.council;
     if (g.phase !== 'day' || !cn) return;
-    // Прорвавшиеся враги: размещаем компактно между подписью «Король» и нижними воротами
     const q = (cn.serving ? [cn.serving] : []).concat(cn.queue), rad = s * 0.115;
     q.slice(0, 14).forEach((b, i) => {
       const col = i % 7, row = Math.floor(i / 7), x = R.ox + s * (1.24 + col * 0.42), y = y0 + s * (1.06 + row * 0.30);
@@ -1470,7 +1634,6 @@ const Render = (function () {
       if (i === 0 && cn.serving) { cx.beginPath(); cx.arc(x, y, rad + 3.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - cn.left / cn.total)); cx.strokeStyle = '#f0bd2e'; cx.lineWidth = 2.6; cx.stroke(); }
     });
     if (q.length > 14) { cx.fillStyle = '#2a1d12'; cx.font = `700 ${Math.max(10, s * 0.24)}px Rubik`; T(R, '+' + (q.length - 14), R.ox + s * 4.25, y0 + s * 1.24); }
-    // Аккуратные плашки-бейджи строго внутри двора замка (y0 + h * 0.68), не перекрывают ворота!
     const badgeY = y0 + h * 0.68;
     if (cn.final != null && !cn.done) {
       drawStatusPill(R, 'Последний бой: ' + Math.ceil(cn.final) + ' с', kx, badgeY, s, '#2a1414e6', '#ff8a7aaa', '#ffd9d2');
@@ -1553,6 +1716,21 @@ const Render = (function () {
     const dpr = Math.min(devicePixelRatio || 1, 2.5), W = cv.clientWidth, H = cv.clientHeight;
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H);
+
+    // Фон сцены: живописный лес в режиме одного поля, мягкая тёмно-оливковая виньетка в бою на 2 полосы
+    const singleView = state.view === 'mine' || state.view === 'rival';
+    if (singleView && bgReady && bgImg && bgImg.naturalWidth > 0) {
+      const iw = bgImg.naturalWidth, ih = bgImg.naturalHeight;
+      const sc = Math.max(W / iw, H / ih);
+      const dw = iw * sc, dh = ih * sc;
+      cx.drawImage(bgImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      const vg = cx.createRadialGradient(W * 0.5, H * 0.45, Math.min(W, H) * 0.1, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+      vg.addColorStop(0, '#212f19');
+      vg.addColorStop(1, '#162011');
+      cx.fillStyle = vg;
+      cx.fillRect(0, 0, W, H);
+    }
 
     for (const R of rects(state)) {
       cx.save();
