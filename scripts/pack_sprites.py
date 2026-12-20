@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cut out 12 hand-painted sprites from white-background sheets and pack into src/assets/atlas.webp + atlas.json."""
+"""Cut out 6 hand-painted tower sprites from white-background sheet and pack into src/assets/atlas.webp + atlas.json."""
 import json
 import os
 from collections import deque
@@ -10,16 +10,11 @@ OUT_DIR = os.path.join(ROOT, "src", "assets")
 os.makedirs(OUT_DIR, exist_ok=True)
 
 TOWERS_SHEET = "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/f12634c7-e863-4b6f-a60e-5e78ba85d192/sheet_towers_1797800513316.jpg"
-ENEMIES_SHEET = "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/f12634c7-e863-4b6f-a60e-5e78ba85d192/sheet_enemies_a_1797800517113.jpg"
 QA_PATH = "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/f12634c7-e863-4b6f-a60e-5e78ba85d192/scratch/atlas_qa.png"
 
 TOWER_NAMES = [
     ["tower_crossbow", "tower_catapult", "tower_stone"],
     ["tower_mage", "tower_frost", "tower_banner"],
-]
-ENEMY_NAMES = [
-    ["enemy_goblin", "enemy_wolf", "enemy_berserk"],
-    ["enemy_shaman", "enemy_knight", "enemy_warlock"],
 ]
 
 
@@ -229,27 +224,15 @@ def extract_grid(path, names, target_size, glow_map):
 
 
 def main():
-    sprites = {}
-    sprites.update(extract_grid(
+    sprites = extract_grid(
         TOWERS_SHEET, TOWER_NAMES, 160,
         {"tower_catapult": "smoke", "tower_mage": "purple"},
-    ))
-    sprites.update(extract_grid(
-        ENEMIES_SHEET, ENEMY_NAMES, 128,
-        {"enemy_shaman": "green", "enemy_warlock": "purple"},
-    ))
+    )
 
-    # Pack into compact atlas:
-    # Row 0: 3 towers (480x160)
-    # Row 1: 3 towers (480x160)
-    # Row 2: 4 enemies? Even cleaner: 4 cols of 128 = 512px wide!
-    # Row 0 (y=0..160): tower_crossbow, tower_catapult, tower_stone (3*164 = 492)
-    # Row 1 (y=164..324): tower_mage, tower_frost, tower_banner (3*164 = 492)
-    # Row 2 (y=328..456): goblin, wolf, berserk, shaman (4*132 = 528) -> let's use width 532, 2x3 towers centered + 3x2 enemies or 4+2
-    # Super compact: 512 wide? No, 3*160+4*4 = 496 wide for towers, 3*128+4*4 = 400 wide for enemies -> 496 x 608!
+    # Pack into compact 3x2 tower atlas: 3*160 + 4*4 = 496, 2*160 + 3*4 = 332
     pad = 4
     atlas_w = 3 * 160 + 4 * pad  # 496
-    atlas_h = 2 * 160 + 2 * 128 + 5 * pad  # 596
+    atlas_h = 2 * 160 + 3 * pad  # 332
     atlas = Image.new("RGBA", (atlas_w, atlas_h), (0, 0, 0, 0))
     rects = {}
 
@@ -262,14 +245,6 @@ def main():
             x += 160 + pad
         y += 160 + pad
 
-    for row in ENEMY_NAMES:
-        x = pad
-        for name in row:
-            atlas.paste(sprites[name], (x, y))
-            rects[name] = [x, y, 128, 128]
-            x += 128 + pad
-        y += 128 + pad
-
     webp_path = os.path.join(OUT_DIR, "atlas.webp")
     json_path = os.path.join(OUT_DIR, "atlas.json")
     atlas.save(webp_path, "WEBP", quality=84, method=6)
@@ -281,20 +256,17 @@ def main():
 
     # Build QA contact sheet on green grass (#6f9a4a) & sandy road (#c9a46c)
     os.makedirs(os.path.dirname(QA_PATH), exist_ok=True)
-    qa = Image.new("RGBA", (6 * 136 + 16, 4 * 136 + 16), (31, 42, 24, 255))
+    all_names = [n for r in TOWER_NAMES for n in r]
+    qa = Image.new("RGBA", (6 * 136 + 16, 2 * 136 + 16), (31, 42, 24, 255))
     draw = ImageDraw.Draw(qa)
-    all_names = [n for r in TOWER_NAMES for n in r] + [n for r in ENEMY_NAMES for n in r]
-    for idx, name in enumerate(all_names):
-        col = idx % 6
-        row = idx // 6
+    for col, name in enumerate(all_names):
         bg_col = (111, 154, 74, 255) if col % 2 == 0 else (150, 188, 105, 255)
         ox = 8 + col * 136
-        oy = 8 + row * 136
+        oy = 8
         draw.rectangle([ox, oy, ox + 128, oy + 128], fill=bg_col)
         sp = sprites[name].resize((120, 120), Image.Resampling.LANCZOS)
         qa.alpha_composite(sp, (ox + 4, oy + 4))
-        # Also show road background strip below
-        oy2 = 8 + (row + 2) * 136
+        oy2 = 8 + 136
         draw.rectangle([ox, oy2, ox + 128, oy2 + 128], fill=(201, 164, 108, 255))
         qa.alpha_composite(sp, (ox + 4, oy2 + 4))
 
