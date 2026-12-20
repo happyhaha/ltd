@@ -94,12 +94,16 @@
     if (hudCache.infl !== inflVal) { hudCache.infl = inflVal; $('hInfl').innerHTML = ICO.infl + inflVal; }
 
     const opp = mode === 'mp' ? MP.mpOpp() : null;
-    const rivalTxt = mode === 'mp' && MP.isStarted() && !MP.linkOk()
+    const rvSnap = (g.snap && g.snap[1]) || rv;
+    const mpReadyTxt = mode === 'mp'
+      ? (opp?.presence?.ready && opp.presence.day === g.day ? ' · готов' : ' · ждём')
+      : '';
+    const rivalHTML = mode === 'mp' && MP.isStarted() && !MP.linkOk()
       ? 'нет связи…'
       : g.phase === 'morning'
-        ? (mode === 'mp' ? (opp?.presence?.ready && opp.presence.day === g.day ? 'готов к волне' : 'готовится…') : 'готовится…')
-        : 'башен ' + rv.shops.length + ' · наёмников ' + sentBy(1);
-    if (hudCache.rival !== rivalTxt) { hudCache.rival = rivalTxt; $('hRival').textContent = rivalTxt; }
+        ? `${ICO.infl}${rvSnap.influence} · башен ${rvSnap.shops.length}${mpReadyTxt}`
+        : `башен ${rv.shops.length} · наёмников ${sentBy(1)}`;
+    if (hudCache.rival !== rivalHTML) { hudCache.rival = rivalHTML; $('hRival').innerHTML = rivalHTML; }
   }
 
   // ------------------------------------------------------------ переключатель вида
@@ -112,11 +116,17 @@
   $('views').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); });
 
   // ------------------------------------------------------------ нижняя панель
-  const TAGTXT = { rest: 'передышка', peak: 'сильная волна', crowd: 'толпа!', boss: 'вожаки!' };
+  const TAGTXT = { rest: 'передышка', peak: 'сильная', crowd: 'толпа!', boss: 'вожаки!' };
+  const ABILITY_SHORT = { wolf: 'быстрый', berserk: 'ярость', shaman: 'лечит', ghost: 'не замедл.', golem: 'не замедл.', boss: 'реген' };
   function waveHTML(day, label) {
     const w = C.waveSummary(day);
-    return `<div class="wave"><b>${label}${TAGTXT[w.tag] || ''}</b>` + w.groups.map(gr =>
-      `<span class="nw">${Render.img('e', gr.type, '', 26)}${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small></span>`).join('') + '</div>';
+    const title = label.startsWith('Следующая') ? `Следующая: ${w.name}` : `Волна ${day}: ${w.name}`;
+    const tagBadge = w.tag ? ` <span class="wtag ${w.tag}">${TAGTXT[w.tag] || w.tag}</span>` : '';
+    return `<div class="wave"><b>${title}${tagBadge}</b>` + w.groups.map(gr => {
+      const ab = ABILITY_SHORT[gr.type] || B.buyers[gr.type].ability;
+      const abBadge = ab ? ` <span class="ab">${ab}</span>` : '';
+      return `<span class="nw">${Render.img('e', gr.type, '', 26)}${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small>${abBadge}</span>`;
+    }).join('') + '</div>';
   }
   // против какой брони атака сильна и слаба
   function armorTxt(atk) {
@@ -177,7 +187,7 @@
       }
     } else if (tab === 'intr') {
       const counts = {}; me.ordered.forEach(id => counts[id] = (counts[id] || 0) + 1);
-      body = `<p class="hint" style="margin:0 0 6px;font-size:13px">Придут к сопернику с его волной. Каждый найм навсегда добавляет вам доход.</p><div class="list">` +
+      body = `<p class="hint" style="margin:0 0 6px;font-size:13px">Придут к сопернику с его волной. Дешёвые дают больше дохода, дорогие — сильнее давят.</p><div class="list">` +
         B.intrigues.map(I => `<div class="li"><span class="ics">${I.groups.map(([t]) => Render.img('e', t, '', 32)).join('')}</span><div class="tx"><b>${I.name}${counts[I.id] ? ` · нанято ×${counts[I.id]}` : ''}</b><small>${I.what} · +${I.bonus} к доходу</small></div>
         <button class="btn sm" data-intr="${I.id}" ${me.influence < I.cost ? 'disabled' : ''}>${ICO.infl}${I.cost}</button></div>`).join('') + '</div>';
     } else if (tab === 'council') {
@@ -280,7 +290,7 @@
 
   // ------------------------------------------------------------ меню
   function showMenu() {
-    openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 30 волн.</p>
+    openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 21 волна.</p>
     <button class="btn go" data-a="bot">Играть против бота</button>
     <button class="btn go" style="background:#2f6b2a" data-a="host">Играть с другом</button>
     <div class="row" style="margin-top:10px"><input id="iCode" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="код из 4 цифр" autocomplete="off" style="flex:1;height:44px;border-radius:11px;border:2px solid var(--line);padding:0 12px;font:16px Rubik;background:var(--paper);user-select:text">
@@ -331,14 +341,14 @@
       <tbody>${atk.map(k => `<tr><th><i class="dot" style="background:${C.ATTACK[k].color}"></i>${C.ATTACK[k].name}</th>${arm.map(a => cell(C.ATTACK[k].vs[a])).join('')}</tr>`).join('')}</tbody></table></div>`;
     const towers = C.TYPES.map(t => { const S = B.shops[t]; return `<li>${Render.img('t', t, false, 44)}<span><b>${S.name}</b> (${S.atk ? C.ATTACK[S.atk].name.toLowerCase() : 'поддержка'}, ${S.cost} золота) — ${S.role}.<br>${Render.img('t', t, 'a', 26)} «${S.ups.a.name}» → ${Render.img('t', t, 'a2', 26)} «${S.ups.a2.name}» — ${S.ups.a2.what}<br>${Render.img('t', t, 'b', 26)} «${S.ups.b.name}» → ${Render.img('t', t, 'b2', 26)} «${S.ups.b2.name}» — ${S.ups.b2.what}</span></li>`; }).join('');
     const foes = Object.entries(B.buyers).map(([k, U]) => `<li>${Render.img('e', k, '', 40)}<span><b>${U.name}</b> — ${C.ARMOR[U.armor].name.toLowerCase()} броня${U.ability ? ', ' + U.ability : ''}.</span></li>`).join('');
-    openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 30 волн.</p>
-    <ul><li><b>Подготовка.</b> Видно, какие враги идут. Ставьте башни у дороги: каждая бьёт врагов в пределах дальности. За каждого убитого — золото.</li>
+    openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 21 волна.</p>
+    <ul><li><b>Подготовка.</b> Видно, какие враги идут. Ставьте башни у дороги: каждая бьёт врагов в пределах дальности. За каждого убитого — золото, а чистая защита без прорывов даёт бонусное золото.</li>
     <li><b>Атака и броня.</b> У каждой башни свой тип атаки, у каждого врага — своя броня. Цветной значок рядом с полосой здоровья врага — его броня. Подбирайте башни под волну.</li>
     <li><b>Улучшения.</b> У башни три уровня. Нажмите на свою башню: на втором уровне выбираете одну из двух веток, на третьем усиливаете выбранную.</li>
     <li><b>Ритм волн.</b> После сильной волны обычно идёт передышка со слабыми врагами — время развиться. Сильные волны бьют по однообразной обороне, а толпы — по башням, которые бьют одну цель: против них хороши молот, катапульта и арбалетчики с пробивными болтами.</li>
     <li><b>Король.</b> Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам, пока ждут.</li>
-    <li><b>Наёмники.</b> За кристаллы отправляйте врагов на поле соперника. Каждый найм навсегда увеличивает ваш доход.</li>
-    <li><b>Победа.</b> Король соперника пал, или после 30 волн ваш Король здоровее.</li></ul>
+    <li><b>Наёмники.</b> За кристаллы отправляйте врагов на поле соперника. Дешёвые дают больше дохода за кристалл, а можно копить кристаллы 2–3 волны, чтобы ударить троллем или осадным владыкой под сложную волну.</li>
+    <li><b>Победа.</b> Король соперника пал, или после 21 волны ваш Король здоровее.</li></ul>
     <h3 class="h3">Урон атаки по броне</h3>${matrix}
     <h3 class="h3">Башни</h3><ul class="sm icl">${towers}</ul>
     <h3 class="h3">Враги</h3><ul class="sm icl">${foes}</ul>
@@ -352,7 +362,7 @@
     <div class="tbl"><div class="h"></div><div class="h">Вы</div><div class="h">Соперник</div>
     ${row('Убито врагов', ha.sat, hb.sat)}${row('Прорвалось', ha.comp, hb.comp)}${row('Золото за убийства', fmt(ha.earned), fmt(hb.earned))}
     ${row('Награда за наёмников', fmt(ha.rewards), fmt(hb.rewards))}${row('Урон Королю', fmt(ha.trustLost), fmt(hb.trustLost))}
-    ${row('Доход за волну', '+' + ha.income, '+' + hb.income)}${row('Здоровье Короля', fmt(a.trust) + '/' + a.trustMax, fmt(b.trust) + '/' + b.trustMax)}</div>
+    ${row('Бонус за чистую защиту', ha.cleanBonus ? '+' + ha.cleanBonus : '0', hb.cleanBonus ? '+' + hb.cleanBonus : '0')}${row('Доход за волну', '+' + ha.income, '+' + hb.income)}${row('Здоровье Короля', fmt(a.trust) + '/' + a.trustMax, fmt(b.trust) + '/' + b.trustMax)}</div>
     ${g.day < C.DAYS ? waveHTML(g.day + 1, 'Следующая: ') : ''}
     <button class="btn go" data-a="next">К волне ${g.day + 1}</button>`);
   }

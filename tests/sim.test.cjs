@@ -244,4 +244,56 @@ ok('боевые механики: brittle, chain, line и kb', () => {
   assert.strictEqual(bo.x, 4.5);
 });
 
+ok('21 именованная волна и волны боссов 10, 20, 21', () => {
+  assert.strictEqual(C.DAYS, 21);
+  for (let d = 1; d <= C.DAYS; d++) {
+    const w = C.waveSummary(d);
+    assert(typeof w.name === 'string' && w.name.trim().length > 0, 'волна ' + d + ' должна иметь имя');
+  }
+  for (const d of [10, 20, 21]) {
+    assert.strictEqual(C.waveSummary(d).tag, 'boss', 'волна ' + d + ' должна быть boss');
+  }
+});
+
+ok('бонус за чистую защиту в evening()', () => {
+  const g = C.newGame(42);
+  g.day = 4;
+  g.phase = 'day';
+  g.sides[0].street = null;
+  g.sides[1].street = null;
+  g.sides[0].stats = { earned: 0, sat: 5, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 5, spawnT: {}, leakT: {} };
+  g.sides[1].stats = { earned: 0, sat: 4, comp: 1, trustLost: 2, rewards: 0, left: 0, buyers: 5, spawnT: {}, leakT: {} };
+  const c0 = g.sides[0].coins, e0 = g.sides[0].earnedTotal;
+  const c1 = g.sides[1].coins, e1 = g.sides[1].earnedTotal;
+  C.evening(g);
+  const expectedClean = C.BAL.eco.cleanBase + C.BAL.eco.cleanPerDay * 4;
+  const h0 = g.sides[0].history.at(-1), h1 = g.sides[1].history.at(-1);
+  assert.strictEqual(h0.cleanBonus, expectedClean);
+  assert.strictEqual(g.sides[0].coins - c0, h0.income + expectedClean);
+  assert.strictEqual(g.sides[0].earnedTotal - e0, h0.income + expectedClean);
+  assert.strictEqual(h1.cleanBonus, 0);
+  assert.strictEqual(g.sides[1].coins - c1, h1.income);
+  assert.strictEqual(g.sides[1].earnedTotal - e1, h1.income);
+});
+
+ok('save-send наёмник warband: цена, доход и состав отряда', () => {
+  const g = C.newGame(99);
+  g.sides[0].influence = 20;
+  const bonus0 = g.sides[0].bonus;
+  const r = C.act(g, 0, { kind: 'intrigue', id: 'warband' });
+  assert(r.ok);
+  assert.strictEqual(g.sides[0].influence, 6);
+  assert.strictEqual(g.sides[0].bonus, bonus0 + 14);
+  const buyers = C.dayBuyers(10, ['warband'], 0);
+  const sent = buyers.filter(b => b.intr === 'warband');
+  const bosses = sent.filter(b => b.type === 'boss');
+  const shamans = sent.filter(b => b.type === 'shaman');
+  assert.strictEqual(sent.length, 3);
+  assert.strictEqual(bosses.length, 1);
+  assert.strictEqual(shamans.length, 2);
+  const scale10 = (C.BAL.waves.hpMul || 1) * (1 + C.BAL.waves.desireGrowth * 9 + C.BAL.waves.desireQuad * 81);
+  assert(Math.abs(bosses[0].desire - C.BAL.buyers.boss.desire * scale10 * 0.9) < 1e-6);
+  assert(Math.abs(shamans[0].desire - C.BAL.buyers.shaman.desire * scale10 * 0.9) < 1e-6);
+});
+
 console.log(`\nвсе проверки пройдены: ${n}`);

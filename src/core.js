@@ -71,7 +71,7 @@ const Core = (function () {
   }
   function waveSummary(day) {
     const w = BAL.waves.days[day - 1];
-    return { tag: w.tag || null, iv: w.iv || BAL.waves.interval, k: w.k || 1, groups: w.groups.map(([t, n]) => ({ type: t, count: n, desire: BAL.buyers[t].desire * dayScale(day) * (w.k || 1) })) };
+    return { name: w.name || ('Волна ' + day), tag: w.tag || null, iv: w.iv || BAL.waves.interval, k: w.k || 1, groups: w.groups.map(([t, n]) => ({ type: t, count: n, desire: BAL.buyers[t].desire * dayScale(day) * (w.k || 1) })) };
   }
 
   // ---------------------------------------------------------------- симуляция поля
@@ -333,10 +333,11 @@ const Core = (function () {
   function evening(g) {
     g.sides.forEach(s => {
       const inc = BAL.eco.baseIncome + s.bonus, infl = BAL.eco.influencePerDay + s.conn;
-      s.coins += inc; s.earnedTotal += inc; s.influence += infl;
+      const cleanBonus = s.stats.comp === 0 ? (BAL.eco.cleanBase + BAL.eco.cleanPerDay * g.day) : 0;
+      s.coins += inc + cleanBonus; s.earnedTotal += inc + cleanBonus; s.influence += infl;
       const regen = Math.min(BAL.council.upgrades.heralds.values[s.upg.heralds], s.trustMax - s.trust);
       s.trust += Math.max(0, regen);
-      s.history.push(Object.assign({ day: g.day, income: inc, infl, regen: Math.max(0, regen), incoming: s.incoming.slice() }, s.stats));
+      s.history.push(Object.assign({ day: g.day, income: inc, cleanBonus, infl, regen: Math.max(0, regen), incoming: s.incoming.slice() }, s.stats));
       s.street = null;
     });
     g.phase = 'evening';
@@ -411,7 +412,7 @@ const Core = (function () {
     }
     // 3. Шахты — вложение в будущее
     const want = style === 'aggressive' ? 4 : 3;
-    if (day <= 6 && s.conn < want && s.coins >= BAL.eco.connCost(s.conn) + 25) act(g, si, { kind: 'conn' });
+    if (day <= 10 && s.conn < want && s.coins >= BAL.eco.connCost(s.conn) + 25) act(g, si, { kind: 'conn' });
     // 4. Много золота: строим универсальные башни про запас
     for (let k = 0; k < 4 && s.coins > 150; k++) {
       const up = s.shops.find(x => { const nx = nextUp(x.up, 'a') || nextUp(x.up, 'b'); return nx && BAL.shops[x.type].ups[nx].cost < s.coins - 60; });
@@ -431,8 +432,15 @@ const Core = (function () {
       if (c.row === 2 && !stats(t, false).aura && stats(t, false).range < 3) break;
       if (s.coins - BAL.shops[t].cost > 60) act(g, si, { kind: 'build', type: t, col: c.col, side: c.side, row: c.row }); else break;
     }
-    // 5. Наёмники: бьём туда, где у соперника мало урона по этой броне
-    if (day >= 2 && !opts.noMercs && rand(g) < aggro) {
+    // 5. Наёмники: бьём туда, где у соперника мало урона по этой броне.
+    // Агрессивный бот может копить кристаллы 2–3 волны перед сильными волнами и боссами.
+    const curTag = BAL.waves.days[day - 1].tag;
+    const nextTag = day < DAYS ? BAL.waves.days[day].tag : null;
+    const saveForBig = style === 'aggressive' && day >= 3 && day < DAYS && s.influence < 10
+      && curTag !== 'boss' && curTag !== 'peak'
+      && (nextTag === 'boss' || nextTag === 'peak' || day % 3 !== 0);
+    const skipMercs = saveForBig && rand(g) < 0.7;
+    if (day >= 2 && !opts.noMercs && !skipMercs && rand(g) < aggro) {
       const reserve = low ? 3 : 0, cap = capacity(o);
       for (let k = 0; k < 2; k++) {
         const mercOpts = BAL.intrigues.filter(I => I.cost <= s.influence - reserve);
