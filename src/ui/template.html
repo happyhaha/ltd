@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Застава</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Philosopher:wght@700&family=Rubik:wght@400;500;700&display=swap">
+<style>/*STYLES*/</style>
+</head>
+<body>
+<div id="app">
+<header>
+  <div class="row top"><span class="day" id="hDay">День 1</span><span class="chip" id="hPhase">Утро</span><span class="sp"></span><nav class="views" id="views"></nav><button class="help" id="bHelp" aria-label="Как играть">?</button></div>
+  <div class="sides">
+    <div class="card"><div class="nm"><span>Ваш Король</span><span id="hTrust0">100/100</span></div><div class="bar"><i id="hBar0" style="width:100%"></i></div>
+      <div class="res"><span id="hCoins"></span><span id="hInfl"></span></div></div>
+    <div class="card r"><div class="nm"><span>Соперник</span><span id="hTrust1">100/100</span></div><div class="bar"><i id="hBar1" style="width:100%"></i></div>
+      <div class="sm" id="hRival"></div></div>
+  </div>
+</header>
+
+<div id="stage"><canvas id="cv"></canvas><div id="toast"></div></div>
+
+<footer id="panel"></footer>
+</div>
+
+<div class="ov" id="ov"><div class="sheet" id="sheet"></div></div>
+
+<script>/*PEERJS*/</script>
+<script>/*BALANCE*/</script>
+<script>/*CORE*/</script>
+<script>/*RENDER*/</script>
+<script>/*MP*/</script>
+<script>/*APP*/</script>
+</body>
+</html>

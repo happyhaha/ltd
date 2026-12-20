@@ -1,11 +1,38 @@
-// Сборка: склеивает src/ui.html, src/core.js и PeerJS в один файл dist/index.html.
+// Сборка: склеивает src/ui/*, src/data/balance.js, src/core.js и PeerJS в один файл dist/index.html.
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..');
-const ui = fs.readFileSync(path.join(root, 'src/ui.html'), 'utf8');
-const core = fs.readFileSync(path.join(root, 'src/core.js'), 'utf8');
+const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
+
+const tpl = read('src/ui/template.html');
+const css = read('src/ui/styles.css');
 const peer = fs.readFileSync(require.resolve('peerjs/dist/peerjs.min.js'), 'utf8').replace(/\/\/# sourceMappingURL=.*$/m, '');
-for (const [name, code] of [['core.js', core], ['peerjs', peer]]) if (/<\/script/i.test(code)) throw new Error(name + ' содержит </script>');
-const html = ui.replace('/*PEERJS*/', () => peer).replace('/*CORE*/', () => core);
+const balance = read('src/data/balance.js');
+const core = read('src/core.js');
+const render = read('src/ui/render.js');
+const mp = read('src/ui/mp.js');
+const app = read('src/ui/app.js');
+
+if (/<\/style/i.test(css)) throw new Error('src/ui/styles.css содержит </style>');
+for (const [name, code] of [
+  ['peerjs', peer],
+  ['src/data/balance.js', balance],
+  ['src/core.js', core],
+  ['src/ui/render.js', render],
+  ['src/ui/mp.js', mp],
+  ['src/ui/app.js', app],
+]) {
+  if (/<\/script/i.test(code)) throw new Error(name + ' содержит </script>');
+}
+
+const html = tpl
+  .replace('/*STYLES*/', () => css)
+  .replace('/*PEERJS*/', () => peer)
+  .replace('/*BALANCE*/', () => balance)
+  .replace('/*CORE*/', () => core)
+  .replace('/*RENDER*/', () => render)
+  .replace('/*MP*/', () => mp)
+  .replace('/*APP*/', () => app);
+
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
 fs.writeFileSync(path.join(root, 'dist/index.html'), html);
 console.log('dist/index.html', (html.length / 1024).toFixed(0) + ' КБ');

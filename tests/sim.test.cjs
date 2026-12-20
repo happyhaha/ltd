@@ -17,10 +17,10 @@ function playBots(seed, sa, sb) {
 ok('урон зависит от брони, знамя усиливает соседей', () => {
   const W = () => [{ id: 0, type: 'warlock', spawn: 0, speed: 0.75, desire: 10, wallet: 8, from: null }];
   const mage = [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }], archer = [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }];
-  const m = new C.Street(mage, W(), 0.05, false).run(), a = new C.Street(archer, W(), 0.05, false).run();
+  const m = new C.Street(mage, W(), 0.05).run(), a = new C.Street(archer, W(), 0.05).run();
   assert.strictEqual(m.sat, 1);
   assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по магической броне сильнее арбалетчиков');
-  const withBanner = new C.Street(archer.concat([{ type: 'banner', up: false, col: 5, side: 1, row: 1 }]), W(), 0.05, false);
+  const withBanner = new C.Street(archer.concat([{ type: 'banner', up: false, col: 5, side: 1, row: 1 }]), W(), 0.05);
   assert(Math.abs(withBanner.shops[0].dmgMul - (1 + C.BAL.shops.banner.base.aura.dmg)) < 1e-9);
 });
 
@@ -37,11 +37,19 @@ ok('одинаковый сид даёт одинаковый матч', () => {
 // хотя у каждого «Вы» — это сторона 0. Проверяем: два зеркальных мира дают зеркальный результат.
 ok('зеркальная симуляция для мультиплеера', () => {
   const g1 = C.newGame(5), g2 = C.newGame(5);
-  const pick = s => JSON.parse(JSON.stringify((({ coins, influence, conn, bonus, trust, trustMax, upg, shops, nextId, ordered, earnedTotal }) =>
-    ({ coins, influence, conn, bonus, trust, trustMax, upg, shops, nextId, ordered, earnedTotal }))(s)));
+  const pick = s => JSON.parse(JSON.stringify({
+    coins: s.coins, influence: s.influence, conn: s.conn, bonus: s.bonus,
+    trust: s.trust, trustMax: s.trustMax, upg: s.upg, nextId: s.nextId,
+    ordered: s.ordered, earnedTotal: s.earnedTotal,
+    shops: s.shops.map(({ id, type, up, col, side, row, builtDay, invested, spentTodayDay, spentToday }) =>
+      ({ id, type, up, col, side, row, builtDay, invested, spentTodayDay, spentToday })),
+  }));
   for (let day = 1; day <= C.DAYS && g1.phase !== 'over'; day++) {
     C.botMorning(g1, 0, 'balanced'); C.botMorning(g1, 1, 'aggressive');
     Object.assign(g2.sides[0], pick(g1.sides[1])); Object.assign(g2.sides[1], pick(g1.sides[0]));
+    for (const sh of g2.sides[0].shops) {
+      assert(typeof sh.spentTodayDay === 'number' && typeof sh.spentToday === 'number');
+    }
     C.startDay(g1); C.startDay(g2);
     while (g1.phase === 'day') C.tick(g1);
     while (g2.phase === 'day') C.tick(g2);
@@ -51,4 +59,189 @@ ok('зеркальная симуляция для мультиплеера', ()
     if (g1.phase === 'evening') { C.nextMorning(g1); C.nextMorning(g2); }
   }
 });
+
+ok('burn: истечение, сброс DPS, синергия с brittle и учёт burnSource.dealt', () => {
+  // 1) Истечение и сброс DPS: сильный поджог (напалм) истекает, затем слабый (огненные снаряды) не наследует DPS
+  const strongCat = [{ type: 'catapult', up: 'a2', col: 1, side: 1, row: 1 }];
+  const weakCat = [{ type: 'catapult', up: 'a', col: 6, side: 1, row: 1 }];
+  const b1 = { id: 0, type: 'knight', spawn: 0, speed: 0.0, desire: 1000, wallet: 5, from: null };
+  const s = new C.Street(strongCat, [b1], 0.05);
+  s.step();
+  const active = s.active[0];
+  assert.strictEqual(active.burnDps, C.BAL.shops.catapult.ups.a2.burn.dps);
+  assert.strictEqual(active.burnSource, s.shops[0]);
+  const dealtBefore = s.shops[0].dealt;
+  // Отводим врага из зоны катапульты и ждём истечения поджога
+  active.x = 9;
+  for (let i = 0; i < 85; i++) s.step();
+  assert.strictEqual(active.burnT, 0);
+  assert.strictEqual(active.burnDps, 0);
+  assert.strictEqual(active.burnSource, null);
+  assert(s.shops[0].dealt > dealtBefore, 'урон горения должен засчитываться burnSource.dealt');
+
+  // Подводим к слабой катапульте — должен примениться её меньший DPS
+  const s2 = new C.Street(weakCat, [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  s2.step();
+  const a2 = s2.active[0];
+  a2.x = 0; // вне дальности катапульты, чтобы сильный поджог успел истечь
+  a2.burnT = 0.05; a2.burnDps = 10; a2.burnSource = null;
+  s2.step(); // burnT истекает и сбрасывает burnDps / burnSource
+  assert.strictEqual(a2.burnT, 0);
+  assert.strictEqual(a2.burnDps, 0);
+  assert.strictEqual(a2.burnSource, null);
+  a2.x = 6.5; // теперь слабая катапульта поджигает заново
+  s2.step();
+  assert.strictEqual(a2.burnDps, C.BAL.shops.catapult.ups.a.burn.dps);
+  assert.strictEqual(a2.burnSource, s2.shops[0]);
+
+  // 2) Синергия с brittle: горение бьёт больнее по хрупкой цели
+  const noBrittle = new C.Street([], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  const withBrittle = new C.Street([], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  noBrittle.step(); withBrittle.step();
+  noBrittle.active[0].burnT = 1; noBrittle.active[0].burnDps = 4;
+  withBrittle.active[0].burnT = 1; withBrittle.active[0].burnDps = 4; withBrittle.active[0].brittleNext = 0.5;
+  noBrittle.step(); withBrittle.step();
+  const dNo = 1000 - noBrittle.active[0].left, dYes = 1000 - withBrittle.active[0].left;
+  assert(Math.abs(dYes / dNo - 1.5) < 1e-9, 'brittle должен усиливать урон от горения');
+});
+
+ok('refund: новая башня 100%, старая с апгрейдом сегодня, старая без апгрейда 50%', () => {
+  const g = C.newGame(1);
+  g.sides[0].coins = 500;
+  const b = C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 1 });
+  assert(b.ok);
+  const sh = b.msg;
+  const cost0 = C.BAL.shops.crossbow.cost;
+  assert.strictEqual(C.refund(g, sh), cost0, 'новая башня — 100%');
+
+  // Переходим на следующий день (имитируем начало следующего утра)
+  g.day = 2;
+  assert.strictEqual(C.refund(g, sh), Math.floor(cost0 / 2), 'старая без апгрейда — 50%');
+
+  // Улучшаем старую башню на 2-й день
+  const upCost = C.BAL.shops.crossbow.ups.a.cost;
+  const u = C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' });
+  assert(u.ok);
+  assert.strictEqual(C.refund(g, sh), upCost + Math.floor(cost0 / 2), 'старая + апгрейд сегодня — 100% апгрейда + 50% старого');
+
+  // Улучшаем ещё раз на 2-й день — оба апгрейда сегодня на 100%
+  const up2Cost = C.BAL.shops.crossbow.ups.a2.cost;
+  const u2 = C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' });
+  assert(u2.ok);
+  assert.strictEqual(C.refund(g, sh), upCost + up2Cost + Math.floor(cost0 / 2));
+
+  // На 3-й день всё стало старым
+  g.day = 3;
+  assert.strictEqual(C.refund(g, sh), Math.floor((cost0 + upCost + up2Cost) / 2));
+});
+
+ok('валидации act(): границы, занятая клетка, золото, уровень 3, ветка, фаза', () => {
+  const g = C.newGame(1);
+  // Вне границ
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: -1, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 10, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 0 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 3 }).ok, false);
+  // Успешная постройка
+  const built = C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 1 });
+  assert(built.ok);
+  const sh = built.msg;
+  // Занятая клетка
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'mage', col: 2, side: 1, row: 1 }).ok, false);
+  // Неверная ветка
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'z' }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: null }).ok, false);
+  // Не хватает золота
+  g.sides[0].coins = 10;
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'mage', col: 3, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok, false);
+  // Прокачка до 3 уровня и запрет выше
+  g.sides[0].coins = 500;
+  assert(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok);
+  assert(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok);
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok, false);
+  // Неверная фаза
+  g.phase = 'day';
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 4, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'sell', id: sh.id }).ok, false);
+});
+
+ok('боевые механики: brittle, chain, line и kb', () => {
+  // brittle увеличивает входящий урон от другой башни
+  const frostAndMage = new C.Street([
+    { type: 'frost', up: 'a2', col: 4, side: 1, row: 1 },
+    { type: 'mage', up: false, col: 4, side: -1, row: 1 },
+  ], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  const mageOnly = new C.Street([
+    { type: 'mage', up: false, col: 4, side: -1, row: 1 },
+  ], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  frostAndMage.step(); mageOnly.step();
+  frostAndMage.active[0].x = mageOnly.active[0].x = 4.5;
+  frostAndMage.step(); mageOnly.step(); // шаг 1 накладывает brittleNext -> становится brittle на шаге 2
+  const m1Before = frostAndMage.shops[1].dealt, m0Before = mageOnly.shops[0].dealt;
+  frostAndMage.step(); mageOnly.step();
+  const dBrittle = frostAndMage.shops[1].dealt - m1Before;
+  const dPlain = mageOnly.shops[0].dealt - m0Before;
+  assert(Math.abs(dBrittle / dPlain - (1 + C.BAL.shops.frost.ups.a2.brittle)) < 1e-9, 'brittle должен усиливать урон другой башни');
+
+  // chain бьёт ближайших соседей
+  const chain = new C.Street(
+    [{ type: 'mage', up: 'b', col: 4, side: 1, row: 1 }],
+    [
+      { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 1, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 2, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 3, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+    ],
+    0.05,
+  );
+  chain.step();
+  chain.active[0].x = 4.5;
+  chain.active[1].x = 4.0;
+  chain.active[2].x = 3.5;
+  chain.active[3].x = 1.0; // далеко
+  chain.step();
+  assert(chain.active[0].left < 100 && chain.active[1].left < 100 && chain.active[2].left < 100, 'цепная молния должна задеть 3 врагов');
+  assert.strictEqual(chain.active[3].left, 100, 'далёкий враг не должен получить урон от цепи');
+
+  // line прошивает колонну позади цели
+  const line = new C.Street(
+    [{ type: 'crossbow', up: 'b', col: 5, side: 1, row: 1 }],
+    [
+      { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 1, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 2, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+    ],
+    0.05,
+  );
+  line.step();
+  line.active[0].x = 5.5;
+  line.active[1].x = 4.0; // в пределах line.len = 2 позади цели
+  line.active[2].x = 2.0; // дальше line.len
+  line.step();
+  assert(line.active[0].left < 100 && line.active[1].left < 100, 'пробивной болт должен задеть цель и врага позади');
+  assert.strictEqual(line.active[2].left, 100, 'враг вне line.len не должен получить урон');
+
+  // kb ограничивается 3 отбрасываниями и не действует на boss и golem
+  const kb = new C.Street(
+    [{ type: 'stone', up: 'b2', col: 4, side: 1, row: 1 }],
+    [
+      { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 10000, wallet: 5, from: null },
+      { id: 1, type: 'golem', spawn: 0, speed: 0, desire: 10000, wallet: 14, from: null },
+      { id: 2, type: 'boss', spawn: 0, speed: 0, desire: 10000, wallet: 40, from: null },
+    ],
+    0.05,
+  );
+  kb.step();
+  for (const b of kb.active) b.x = 4.5;
+  for (let i = 0; i < 300; i++) kb.step();
+  const [kn, go, bo] = kb.active;
+  assert.strictEqual(kn.kbN, 3, 'обычный враг отбрасывается максимум 3 раза');
+  assert.strictEqual(go.kbN || 0, 0, 'голем не отбрасывается');
+  assert.strictEqual(bo.kbN || 0, 0, 'вожак не отбрасывается');
+  assert(kn.x < 4.5, 'позиция латника должна сместиться назад');
+  assert.strictEqual(go.x, 4.5);
+  assert.strictEqual(bo.x, 4.5);
+});
+
 console.log(`\nвсе проверки пройдены: ${n}`);

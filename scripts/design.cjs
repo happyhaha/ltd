@@ -2,7 +2,9 @@
 const fs = require('fs'), path = require('path');
 const C = require('../src/core.js'), B = C.BAL;
 const arm = Object.keys(C.ARMOR), atk = Object.keys(C.ATTACK);
-let md = '# Дизайн и баланс «Заставы»\n\nВсе числа берутся из `src/core.js` (объект `BAL`). Файл собирается командой `npm run docs`.\n\n';
+const hpScale = d => (B.waves.hpMul || 1) * (1 + B.waves.desireGrowth * (d - 1) + (B.waves.desireQuad || 0) * (d - 1) * (d - 1));
+const fmtScale = d => '×' + hpScale(d).toFixed(2);
+let md = '# Дизайн и баланс «Заставы»\n\nВсе числа берутся из `src/data/balance.js` (объект `BAL`). Файл собирается командой `npm run docs`.\n\n';
 md += '## Атака и броня\n\nУ каждой башни свой тип атаки, у каждого врага — тип брони. Урон умножается на число из таблицы. Каждая атака бьёт одну броню на 150% и одну на 60%: получается цикл, где нет лучшей башни на все случаи.\n\n';
 md += '| Атака \\ Броня | ' + arm.map(k => C.ARMOR[k].name).join(' | ') + ' |\n|---|' + arm.map(() => '---').join('|') + '|\n';
 for (const k of atk) md += '| ' + C.ATTACK[k].name + ' | ' + arm.map(a => Math.round(C.ATTACK[k].vs[a] * 100) + '%').join(' | ') + ' |\n';
@@ -12,13 +14,19 @@ for (const t of C.TYPES) { const S = B.shops[t], u = k => '**' + S.ups[k].name +
 md += '\n**Знамя** не стреляет: башни в радиусе ' + B.shops.banner.base.aura.r + ' клетки получают бонус к урону. Знамёна не складываются: действует самое сильное рядом.\n';
 md += '\n## Враги\n\n| Враг | Броня | Здоровье | Скорость | Награда | Особенность |\n|---|---|---|---|---|---|\n';
 for (const [, U] of Object.entries(B.buyers)) md += '| ' + U.name + ' | ' + C.ARMOR[U.armor].name + ' | ' + U.desire + ' | ' + U.speed + ' | ' + U.wallet + ' | ' + (U.ability || '—') + ' |\n';
-md += '\nЗдоровье и награда растут с каждой волной: здоровье на ' + Math.round(B.waves.desireGrowth * 100) + '% от базового за волну, награда на ' + Math.round(B.waves.walletGrowth * 100) + '%.\n';
-md += '\n## Волны\n\nРитм: обычные волны, сильные (пик, бьют по однообразной обороне), передышки (мало слабых врагов) и вожаки. Сила волны — множитель здоровья её врагов.\n\n| Волна | Тип | Сила | Состав |\n|---|---|---|---|\n';
-const TAG = { rest: 'передышка', peak: 'сильная', boss: 'вожаки' };
-B.waves.days.forEach((w, i) => { md += '| ' + (i + 1) + ' | ' + (TAG[w.tag] || 'обычная') + ' | ' + Math.round((w.k || 1) * 100) + '% | ' + w.groups.map(([t, n]) => n + ' × ' + B.buyers[t].name.toLowerCase()).join(', ') + ' |\n'; });
+md += '\nЗдоровье врагов масштабируется с номером волны `d` по формуле: `hpMul * (1 + desireGrowth * (d - 1) + desireQuad * (d - 1)^2)` = `'
+  + (B.waves.hpMul || 1) + ' * (1 + ' + B.waves.desireGrowth + ' * (d - 1) + ' + (B.waves.desireQuad || 0) + ' * (d - 1)^2)`. '
+  + 'Примеры множителя: волна 1 — ' + fmtScale(1) + ', волна 10 — ' + fmtScale(10) + ', волна 20 — ' + fmtScale(20) + ', волна 30 — ' + fmtScale(30) + '. '
+  + 'Награда растёт линейно: на ' + Math.round(B.waves.walletGrowth * 100) + '% от базовой за волну.\n';
+md += '\n## Волны\n\nРитм: обычные волны, сильные (пик, бьют по однообразной обороне), толпы (много врагов плотной колонной), передышки (мало слабых врагов) и вожаки. Сила волны — множитель здоровья её врагов. Интервал по умолчанию — ' + B.waves.interval + ' с (для вожаков — ' + B.waves.bossInterval + ' с).\n\n| Волна | Тип | Сила | Интервал | Состав |\n|---|---|---|---|---|\n';
+const TAG = { rest: 'передышка', peak: 'сильная', crowd: 'толпа', boss: 'вожаки' };
+B.waves.days.forEach((w, i) => {
+  const iv = w.iv && w.iv !== B.waves.interval ? w.iv + ' с' : '—';
+  md += '| ' + (i + 1) + ' | ' + (TAG[w.tag] || 'обычная') + ' | ' + Math.round((w.k || 1) * 100) + '% | ' + iv + ' | ' + w.groups.map(([t, n]) => n + ' × ' + B.buyers[t].name.toLowerCase()).join(', ') + ' |\n';
+});
 md += '\n## Экономика\n\nЗолото: старт ' + B.eco.startCoins + ', база ' + B.eco.baseIncome + ' за волну плюс награды за убитых. Кристаллы: старт ' + B.eco.startInfluence + ', +' + B.eco.influencePerDay + ' за волну и +1 за каждую шахту.\n\n';
 md += 'Доход за волну растёт навсегда от двух вещей, как в Legion TD: от найма наёмников (атака) и от улучшений Короля (защита). Атака растит доход быстрее, защита — медленнее, но тоже не в убыток.\n';
-md += '\n### Наёмники\n\n| Наёмник | Кристаллы | +к доходу | Кто придёт |\n|---|---|---|---|\n';
+md += '\n### Наёмники\n\nЕсли нанятый враг прорывается мимо башен соперника к его Королю, заказчик получает в золоте награду (`wallet`) этого прорвавшегося наёмника.\n\n| Наёмник | Кристаллы | +к доходу | Кто придёт |\n|---|---|---|---|\n';
 for (const I of B.intrigues) md += '| ' + I.name + ' | ' + I.cost + ' | +' + I.bonus + ' | ' + I.what + ' |\n';
 md += '\n### Улучшения Короля\n\n| Улучшение | Кристаллы по уровням | +к доходу за уровень | Что даёт |\n|---|---|---|---|\n';
 for (const [, U] of Object.entries(B.council.upgrades)) md += '| ' + U.name + ' | ' + U.costs.join(' / ') + ' | +' + (U.bonus || 0) + ' | ' + U.what + ' |\n';
