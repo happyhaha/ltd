@@ -35,7 +35,7 @@
     renderMuteBtn();
   });
 
-  Render.init(cv, () => ({ g, view, sel, previewType, speed, paused }));
+  Render.init(cv, () => ({ g, view, sel, previewType, speed, paused }), () => { if (g) renderPanel(); });
   MP.init({
     getGame: () => g,
     getMode: () => mode,
