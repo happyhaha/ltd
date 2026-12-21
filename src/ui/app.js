@@ -42,7 +42,7 @@
     getMode: () => mode,
     setMode: m => { mode = m; },
     onStart: () => {
-      closeOv();
+      closeOv(); hideWaveBanner();
       g = C.newGame(1);
       sel = null; previewType = null; sellConfirmId = null; tab = 'street'; shownPhase = null;
       onPhase(); renderPanel();
@@ -294,7 +294,7 @@
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.cancelReady) { MP.mpCancelReady(); return; }
-    if (d.menu) { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; sellConfirmId = null; shownPhase = null; renderPanel(); showMenu(); return; }
+    if (d.menu) { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; sellConfirmId = null; shownPhase = null; hideWaveBanner(); renderPanel(); showMenu(); return; }
     if (d.tab) { tab = d.tab; previewType = null; sellConfirmId = null; renderPanel(); return; }
     if (d.s) { if (d.s === 'pause') paused = !paused; else { speed = +d.s; paused = false; } renderPanel(); return; }
     if (b.id === 'bGo') { beginDay(); return; }
@@ -359,7 +359,7 @@
     startWave();
   }
   function startWave() {
-    sel = null; previewType = null; sellConfirmId = null; C.startDay(g); acc = 0; paused = false;
+    sel = null; previewType = null; sellConfirmId = null; hideWaveBanner(); C.startDay(g); acc = 0; paused = false;
     if (typeof SFX !== 'undefined') SFX.waveStart();
     setView('both'); renderPanel();
     const inc = g.sides[0].incoming;
@@ -367,21 +367,26 @@
     else toast('Волна пошла');
   }
   function onPhase() {
-    if (shownPhase === g.phase + g.day) return; shownPhase = g.phase + g.day;
-    if (g.phase === 'evening') showEvening();
-    if (g.phase === 'over') showOver();
+    if (shownPhase === g.phase + g.day) return;
+    if (g.phase === 'evening') {
+      const finishedDay = g.day;
+      const ha = g.sides[0].history.at(-1), hb = g.sides[1].history.at(-1);
+      C.nextMorning(g);
+      tab = 'street'; sel = null; previewType = null; sellConfirmId = null;
+      if (mode === 'bot') C.botMorning(g, 1, botStyle);
+      else MP.resetDayReady(g.day);
+      shownPhase = g.phase + g.day;
+      saveSafe(); setView('mine'); renderPanel(); renderViews(); renderHUD();
+      if (ha) showWaveBanner(finishedDay, ha, hb);
+      return;
+    }
+    shownPhase = g.phase + g.day;
+    if (g.phase === 'over') { hideWaveBanner(); showOver(); }
     if (g.phase === 'morning') { setView('mine'); renderPanel(); }
     renderViews();
   }
-  function nextDay() {
-    closeOv(); C.nextMorning(g); tab = 'street'; sel = null; previewType = null; sellConfirmId = null;
-    if (mode === 'bot') C.botMorning(g, 1, botStyle);
-    else MP.resetDayReady(g.day);
-    saveSafe(); onPhase(); renderPanel();
-    toast('Подготовка к волне ' + g.day);
-  }
   function startBot() {
-    closeOv(); MP.leaveGame(); mode = 'bot'; g = C.newGame((Math.random() * 1e9) | 0); C.botMorning(g, 1, botStyle);
+    closeOv(); hideWaveBanner(); MP.leaveGame(); mode = 'bot'; g = C.newGame((Math.random() * 1e9) | 0); C.botMorning(g, 1, botStyle);
     sel = null; previewType = null; sellConfirmId = null; tab = 'street'; shownPhase = null; saveSafe(); onPhase(); renderPanel();
   }
   function newMatch() { if (mode === 'bot') startBot(); else { MP.leaveGame(); showMenu(); } }
@@ -439,9 +444,9 @@
       return;
     }
     const a = b.dataset.a;
-    if (a === 'close') closeOv(); if (a === 'next') nextDay(); if (a === 'again') newMatch();
+    if (a === 'close') closeOv(); if (a === 'again') newMatch();
     if (a === 'bot') startBot(); if (a === 'host') { MP.leaveGame(); showHost(); }
-    if (a === 'menu') { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; sellConfirmId = null; shownPhase = null; renderPanel(); showMenu(); }
+    if (a === 'menu') { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; sellConfirmId = null; shownPhase = null; hideWaveBanner(); renderPanel(); showMenu(); }
     if (a === 'join') { const v = ($('iCode').value || '').replace(/\D/g, ''); if (!/^[0-9]{4}$/.test(v)) { toast('Код — 4 цифры', true); return; } MP.leaveGame(); showJoining(v); MP.joinGame(v, 'guest'); }
     if (a === 'copy') { const t = $('iLink').value; try { navigator.clipboard.writeText(t).then(() => toast('Ссылка скопирована'), () => { $('iLink').select(); toast('Выделите ссылку и скопируйте её'); }); } catch (err) { $('iLink').select(); } }
   });
@@ -467,18 +472,30 @@
     <h3 class="h3">Враги</h3><ul class="sm icl">${foes}</ul>
     <button class="btn go" data-a="close">Продолжить</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню</button><p class="proto">Прототип: черновые цифры баланса.</p>`);
   }
-  function showEvening() {
-    const [a, b] = g.sides, ha = a.history.at(-1), hb = b.history.at(-1);
-    const row = (t, x, y) => `<div>${t}</div><div class="me">${x}</div><div class="rv">${y}</div>`;
-    const inc = ha.incoming.length ? 'Соперник присылал: ' + mercList(ha.incoming) + '.' : 'Соперник в эту волну наёмников не присылал.';
-    openOv(`<h2>Итоги волны ${g.day}</h2><p class="lead">${inc}</p>
-    <div class="tbl"><div class="h"></div><div class="h">Вы</div><div class="h">Соперник</div>
-    ${row('Убито врагов', ha.sat, hb.sat)}${row('Прорвалось', ha.comp, hb.comp)}${row('Золото за убийства', fmt(ha.earned), '—')}
-    ${row('Награда за наёмников', fmt(ha.rewards), '—')}${row('Урон Королю', fmt(ha.trustLost), fmt(hb.trustLost))}
-    ${row('Бонус за чистую защиту', ha.cleanBonus ? '+' + ha.cleanBonus : '0', '—')}${row('Доход за волну', '+' + ha.income, '—')}${row('Здоровье Короля', fmt(a.trust) + '/' + a.trustMax, fmt(b.trust) + '/' + b.trustMax)}</div>
-    ${g.day < C.DAYS ? waveHTML(g.day + 1, 'Следующая: ') : ''}
-    <button class="btn go" data-a="next">К волне ${g.day + 1}</button>`);
+  let wbTimer;
+  function hideWaveBanner() {
+    clearTimeout(wbTimer);
+    const el = $('waveBanner');
+    if (el) el.className = '';
   }
+  function showWaveBanner(day, ha, hb) {
+    const el = $('waveBanner'); if (!el) return;
+    const clean = ha.comp === 0;
+    const head = clean
+      ? `Волна ${day} отбита!`
+      : `Волна ${day} · прорвалось ${ha.comp} (Король −${fmt(ha.trustLost)})`;
+    const parts = [];
+    parts.push(`<span class="wb-val">${ICO.coin}+${fmt(ha.income)}</span>`);
+    if (ha.cleanBonus > 0) parts.push(`<span class="wb-tag">чистая +${ha.cleanBonus}</span>`);
+    parts.push(`<span class="wb-val">${ICO.infl}+${ha.infl}</span>`);
+    if (ha.rewards > 0) parts.push(`<span>наёмники +${fmt(ha.rewards)}</span>`);
+    if (hb && hb.comp > 0) parts.push(`<span>у врага прорвалось ${hb.comp}</span>`);
+    el.innerHTML = `<div class="wb-top"><span>${head}</span><span class="wb-x">×</span></div><div class="wb-sub">${parts.join(' ')}</div>`;
+    el.className = 'on' + (clean ? '' : ' warn');
+    clearTimeout(wbTimer);
+    wbTimer = setTimeout(hideWaveBanner, 4200);
+  }
+  $('waveBanner').addEventListener('click', hideWaveBanner);
   function showOver() {
     const w = g.over.winner, t = w === 0 ? 'Победа!' : w === 1 ? 'Поражение' : 'Ничья';
     if (typeof SFX !== 'undefined') { if (w === 0) SFX.win(); else if (w === 1) SFX.lose(); }

@@ -48,6 +48,15 @@ header.is-morning .chip{order:3;padding:3px 10px}
 #toast{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:90%;background:#2a1d12ee;color:#fff;padding:7px 14px;border-radius:10px;font-size:13.5px;text-align:center;opacity:0;transition:opacity .25s;pointer-events:none;box-shadow:0 4px 16px #0006}
 #toast.on{opacity:1}
 #toast.red{background:#9e2a22f0}
+#waveBanner{position:absolute;left:50%;top:8px;transform:translateX(-50%) translateY(-8px);width:calc(100% - 20px);max-width:360px;z-index:3;background:rgba(24,34,18,.96);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);border:1.5px solid #6b9e4b;border-radius:12px;padding:8px 12px;color:#f6ead3;box-shadow:0 6px 20px rgba(0,0,0,.48);opacity:0;pointer-events:none;transition:opacity .22s ease,transform .22s ease}
+#waveBanner.on{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto;cursor:pointer}
+#waveBanner.warn{border-color:#b8443a;background:rgba(48,22,18,.96)}
+.wb-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700;font-size:13.5px;color:#fff4d8;line-height:1.25}
+.wb-x{opacity:.75;font-size:16px;line-height:1;padding:0 2px;flex:none}
+.wb-sub{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:4px;font-size:12px;color:#e8dcbe}
+.wb-val{display:inline-flex;align-items:center;gap:3px;font-weight:700;color:#fff7e2;white-space:nowrap}
+.wb-val .ico{width:12px;height:12px}
+.wb-tag{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:#3e692c;color:#e5ffcf;border:1px solid #6b9e4b}
 
 footer{background:#faf1de;border-top:1.5px solid #d7c099;border-radius:16px 16px 0 0;padding:8px 10px 10px;box-shadow:0 -6px 20px rgba(0,0,0,.42)}
 .wave{font-size:12.5px;color:var(--soft);background:#f2e5cb;border:1px solid #dfd0b2;border-radius:11px;padding:6px 9px;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin-bottom:6px;box-shadow:inset 0 1px 0 rgba(255,255,255,.55)}
