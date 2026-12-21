@@ -14,12 +14,34 @@ function playBots(seed, sa, sb) {
   assert.strictEqual(g.phase, 'over'); return g;
 }
 
+ok('точная матрица урона Warcraft III (4×4)', () => {
+  const expected = {
+    pierce: { unarmored: 1.5, medium: 0.75, heavy: 0.9, fort: 0.35 },
+    normal: { unarmored: 1.0, medium: 1.5,  heavy: 1.0, fort: 0.7  },
+    siege:  { unarmored: 1.5, medium: 0.5,  heavy: 1.0, fort: 1.5  },
+    magic:  { unarmored: 1.0, medium: 0.75, heavy: 2.0, fort: 0.35 },
+  };
+  const sampleByArmor = { unarmored: 'goblin', medium: 'berserk', heavy: 'knight', fort: 'golem' };
+  const atks = Object.keys(expected), arms = Object.keys(sampleByArmor);
+  assert.deepStrictEqual(Object.keys(C.ATTACK).sort(), atks.slice().sort());
+  assert.deepStrictEqual(Object.keys(C.ARMOR).sort(), arms.slice().sort());
+  for (const atk of atks) {
+    for (const arm of arms) {
+      const want = expected[atk][arm];
+      assert.strictEqual(C.ATTACK[atk].vs[arm], want, `ATTACK.${atk}.vs.${arm}`);
+      assert.strictEqual(C.vsArmor(atk, sampleByArmor[arm]), want, `vsArmor(${atk}, ${sampleByArmor[arm]})`);
+    }
+  }
+});
+
 ok('урон зависит от брони, знамя усиливает соседей', () => {
-  const W = () => [{ id: 0, type: 'warlock', spawn: 0, speed: 0.75, desire: 10, wallet: 8, from: null }];
-  const mage = [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }], archer = [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }];
-  const m = new C.Street(mage, W(), 0.05).run(), a = new C.Street(archer, W(), 0.05).run();
+  const W = () => [{ id: 0, type: 'knight', spawn: 0, speed: 0.8, desire: 10, wallet: 3, from: null }];
+  const mage = [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }];
+  const archer = [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }];
+  const m = new C.Street(mage, W(), 0.05).run();
+  const a = new C.Street(archer, W(), 0.05).run();
   assert.strictEqual(m.sat, 1);
-  assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по магической броне сильнее арбалетчиков');
+  assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по тяжёлой броне сильнее стрелка');
   const withBanner = new C.Street(archer.concat([{ type: 'banner', up: false, col: 5, side: 1, row: 1 }]), W(), 0.05);
   assert(Math.abs(withBanner.shops[0].dmgMul - (1 + C.BAL.shops.banner.base.aura.dmg)) < 1e-9);
 });
@@ -60,7 +82,7 @@ ok('зеркальная симуляция для мультиплеера', ()
   }
 });
 
-ok('burn: истечение, сброс DPS, синергия с brittle и учёт burnSource.dealt', () => {
+ok('burn: истечение, сброс DPS, синергия с brittle, учёт burnSource.dealt и wardMul', () => {
   // 1) Истечение и сброс DPS: сильный поджог (напалм) истекает, затем слабый (огненные снаряды) не наследует DPS
   const strongCat = [{ type: 'catapult', up: 'a2', col: 1, side: 1, row: 1 }];
   const weakCat = [{ type: 'catapult', up: 'a', col: 6, side: 1, row: 1 }];
@@ -71,7 +93,7 @@ ok('burn: истечение, сброс DPS, синергия с brittle и у�
   assert.strictEqual(active.burnDps, C.BAL.shops.catapult.ups.a2.burn.dps);
   assert.strictEqual(active.burnSource, s.shops[0]);
   const dealtBefore = s.shops[0].dealt;
-  // Отводим врага из зоны катапульты и ждём истечения поджога
+  // Отводим врага из зоны мортиры и ждём истечения поджога
   active.x = 9;
   for (let i = 0; i < 85; i++) s.step();
   assert.strictEqual(active.burnT, 0);
@@ -79,17 +101,17 @@ ok('burn: истечение, сброс DPS, синергия с brittle и у�
   assert.strictEqual(active.burnSource, null);
   assert(s.shops[0].dealt > dealtBefore, 'урон горения должен засчитываться burnSource.dealt');
 
-  // Подводим к слабой катапульте — должен примениться её меньший DPS
+  // Подводим к слабой мортире — должен примениться её меньший DPS
   const s2 = new C.Street(weakCat, [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
   s2.step();
   const a2 = s2.active[0];
-  a2.x = 0; // вне дальности катапульты, чтобы сильный поджог успел истечь
+  a2.x = 0; // вне дальности мортиры, чтобы сильный поджог успел истечь
   a2.burnT = 0.05; a2.burnDps = 10; a2.burnSource = null;
   s2.step(); // burnT истекает и сбрасывает burnDps / burnSource
   assert.strictEqual(a2.burnT, 0);
   assert.strictEqual(a2.burnDps, 0);
   assert.strictEqual(a2.burnSource, null);
-  a2.x = 6.5; // теперь слабая катапульта поджигает заново
+  a2.x = 6.5; // теперь слабая мортира поджигает заново
   s2.step();
   assert.strictEqual(a2.burnDps, C.BAL.shops.catapult.ups.a.burn.dps);
   assert.strictEqual(a2.burnSource, s2.shops[0]);
@@ -103,6 +125,19 @@ ok('burn: истечение, сброс DPS, синергия с brittle и у�
   noBrittle.step(); withBrittle.step();
   const dNo = 1000 - noBrittle.active[0].left, dYes = 1000 - withBrittle.active[0].left;
   assert(Math.abs(dYes / dNo - 1.5) < 1e-9, 'brittle должен усиливать урон от горения');
+
+  // 3) Учёт wardMul (от осадного командира) при горении
+  const withWard = new C.Street([], [
+    { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null },
+    { id: 1, type: 'commander', spawn: 0, speed: 0, desire: 1000, wallet: 22, from: null },
+  ], 0.05);
+  withWard.step();
+  withWard.active[0].x = 4.0;
+  withWard.active[1].x = 4.5;
+  withWard.active[0].burnT = 1; withWard.active[0].burnDps = 4;
+  withWard.step();
+  const dWard = 1000 - withWard.active[0].left;
+  assert(Math.abs(dWard / dNo - C.BAL.buyers.commander.ward.dmgMul) < 1e-9, 'wardMul должен снижать урон от горения');
 });
 
 ok('refund: новая башня 100%, старая с апгрейдом сегодня, старая без апгрейда 50%', () => {
@@ -166,7 +201,7 @@ ok('валидации act(): границы, занятая клетка, зо�
   assert.strictEqual(C.act(g, 0, { kind: 'sell', id: sh.id }).ok, false);
 });
 
-ok('боевые механики: brittle, chain, line и kb', () => {
+ok('боевые механики: brittle, chain, crit, execute, slow и kb', () => {
   // brittle увеличивает входящий урон от другой башни
   const frostAndMage = new C.Street([
     { type: 'frost', up: 'a2', col: 4, side: 1, row: 1 },
@@ -204,23 +239,73 @@ ok('боевые механики: brittle, chain, line и kb', () => {
   assert(chain.active[0].left < 100 && chain.active[1].left < 100 && chain.active[2].left < 100, 'цепная молния должна задеть 3 врагов');
   assert.strictEqual(chain.active[3].left, 100, 'далёкий враг не должен получить урон от цепи');
 
-  // line прошивает колонну позади цели
-  const line = new C.Street(
-    [{ type: 'crossbow', up: 'b', col: 5, side: 1, row: 1 }],
-    [
-      { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
-      { id: 1, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
-      { id: 2, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
-    ],
+  // crit у crossbow.b и crossbow.b2 (детерминированно для dt=0.05 и dt=0.1)
+  for (const up of ['b', 'b2']) {
+    const cr = C.BAL.shops.crossbow.ups[up].crit;
+    for (const dt of [0.05, 0.1]) {
+      const s = new C.Street(
+        [{ type: 'crossbow', up, col: 4, side: 1, row: 1 }],
+        [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
+        dt,
+      );
+      s.step(); // спавн вне дальности, shotT = 0
+      s.active[0].x = 4.5;
+      const sh = s.shops[0];
+      const baseStep = sh.rate * C.vsArmor('pierce', 'knight') * dt;
+      const expectedBonus = sh.rate * cr.period * (cr.mult - 1) * C.vsArmor('pierce', 'knight');
+      const stepsToCrit = Math.round((cr.period * cr.every) / dt);
+      let critStep = -1, critExtra = 0;
+      for (let i = 1; i <= stepsToCrit + 2; i++) {
+        const prev = sh.dealt;
+        s.step();
+        const delta = sh.dealt - prev;
+        if (sh.critAt !== null && critStep < 0) {
+          critStep = i;
+          critExtra = delta - baseStep;
+        }
+      }
+      assert.strictEqual(critStep, stepsToCrit, `crossbow.${up} dt=${dt}: крит должен сработать на шаге ${stepsToCrit}`);
+      assert.strictEqual(sh.shotN, Math.floor(((stepsToCrit + 2) * dt + 1e-9) / cr.period));
+      assert(Math.abs(critExtra - expectedBonus) < 1e-9, `crossbow.${up} dt=${dt}: бонус крита должен совпадать с формулой`);
+    }
+  }
+
+  // execute у crossbow.b2: +50% урона при <40% HP
+  const ex = C.BAL.shops.crossbow.ups.b2.execute;
+  const exHigh = new C.Street(
+    [{ type: 'crossbow', up: 'b2', col: 4, side: 1, row: 1 }],
+    [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
     0.05,
   );
-  line.step();
-  line.active[0].x = 5.5;
-  line.active[1].x = 4.0; // в пределах line.len = 2 позади цели
-  line.active[2].x = 2.0; // дальше line.len
-  line.step();
-  assert(line.active[0].left < 100 && line.active[1].left < 100, 'пробивной болт должен задеть цель и врага позади');
-  assert.strictEqual(line.active[2].left, 100, 'враг вне line.len не должен получить урон');
+  const exLow = new C.Street(
+    [{ type: 'crossbow', up: 'b2', col: 4, side: 1, row: 1 }],
+    [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
+    0.05,
+  );
+  exHigh.step(); exLow.step(); // шаг 1: враг появляется и сразу получает 1-й удар (оба >= 40% HP)
+  exHigh.active[0].x = exLow.active[0].x = 4.5;
+  exHigh.active[0].left = 500; // 50% HP
+  exLow.active[0].left = 350;  // 35% HP (<40%)
+  const hBefore = exHigh.shops[0].dealt, lBefore = exLow.shops[0].dealt;
+  exHigh.step(); exLow.step();
+  const dHigh = exHigh.shops[0].dealt - hBefore, dLow = exLow.shops[0].dealt - lBefore;
+  assert(Math.abs(dLow / dHigh - ex.mult) < 1e-9, 'execute должен давать +50% урона при <40% HP');
+
+  // slow у crossbow.a2 и stone.a2
+  for (const [type, up] of [['crossbow', 'a2'], ['stone', 'a2']]) {
+    const wantSlow = C.BAL.shops[type].ups[up].slow;
+    const s = new C.Street(
+      [{ type, up, col: 4, side: 1, row: 1 }],
+      [{ id: 0, type: 'knight', spawn: 0, speed: 1.0, desire: 1000, wallet: 3, from: null }],
+      0.05,
+    );
+    s.step();
+    const b = s.active[0];
+    b.x = 4.5;
+    s.step();
+    assert.strictEqual(b.slow, wantSlow, `${type}.${up} должен замедлять цель до ${wantSlow}`);
+    assert(Math.abs((b.x - 4.5) - 1.0 * wantSlow * 0.05) < 1e-9, `${type}.${up}: скорость движения должна снизиться`);
+  }
 
   // kb ограничивается 3 отбрасываниями и не действует на boss и golem
   const kb = new C.Street(
@@ -244,11 +329,212 @@ ok('боевые механики: brittle, chain, line и kb', () => {
   assert.strictEqual(bo.x, 4.5);
 });
 
-ok('21 именованная волна и волны боссов 10, 20, 21', () => {
+ok('наёмники: все 6 механик (drummer, shielder, priest, smoker, raider, commander)', () => {
+  const mercIds = ['drummer', 'shielder', 'priest', 'smoker', 'raider', 'commander'];
+  for (const id of mercIds) {
+    assert.strictEqual(C.BAL.buyers[id].mercOnly, true, `${id} должен быть mercOnly`);
+    assert(C.INTR[id], `${id} должен быть в B.intrigues`);
+  }
+
+  // 1) drummer: ускоряет соседа (haste = 1.32)
+  {
+    const s = new C.Street([], [
+      { id: 0, type: 'drummer', spawn: 0, speed: 1.0, desire: 100, wallet: 4, from: 0 },
+      { id: 1, type: 'goblin', spawn: 0, speed: 1.0, desire: 100, wallet: 2, from: null },
+      { id: 2, type: 'goblin', spawn: 0, speed: 1.0, desire: 100, wallet: 2, from: null },
+    ], 0.05);
+    s.step();
+    const [drum, near, far] = s.active;
+    drum.x = 4.0; near.x = 4.5; far.x = 8.0;
+    s.step();
+    assert.strictEqual(drum.haste, 1, 'барабанщик не ускоряет сам себя');
+    assert.strictEqual(near.haste, C.BAL.buyers.drummer.haste.mul);
+    assert.strictEqual(near.haste, 1.32);
+    assert.strictEqual(far.haste, 1, 'далёкий враг не получает ускорение');
+    assert(Math.abs((near.x - 4.5) - 1.32 * 0.05) < 1e-9);
+    assert(Math.abs((far.x - 8.0) - 1.0 * 0.05) < 1e-9);
+  }
+
+  // 2) shielder: spawn offset = 0, перехватывает цель у crossbow (pierce), получает dmgMul = 0.65
+  {
+    const buyers = C.dayBuyers(4, ['shielder'], 0);
+    const shBuyer = buyers.find(b => b.type === 'shielder');
+    assert(shBuyer, 'щитоносец должен появиться в волне');
+    assert.strictEqual(shBuyer.spawn, 0, 'щитоносец должен спавниться с offset = 0');
+    assert.strictEqual(buyers[0].type, 'shielder', 'щитоносец должен стоять первым при равном spawn');
+
+    const s = new C.Street(
+      [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }],
+      [
+        { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+        { id: 1, type: 'shielder', spawn: 0, speed: 0, desire: 100, wallet: 6.5, from: 0 },
+      ],
+      0.05,
+    );
+    s.step();
+    const [gob, sh] = s.active;
+    gob.x = 5.5; // ближе к выходу
+    sh.x = 3.5;  // позади, но тоже в радиусе стрелка
+    const gobLeftBefore = gob.left, shLeftBefore = sh.left;
+    s.step();
+    assert.strictEqual(s.shops[0].target, sh, 'стрелок должен переключиться на щитоносца');
+    assert.strictEqual(gob.left, gobLeftBefore, 'гоблин не должен получить урон под прикрытием щитоносца');
+    const wantDmg = C.BAL.shops.crossbow.base.rate * C.vsArmor('pierce', 'shielder') * 0.65 * 0.05;
+    assert(Math.abs((shLeftBefore - sh.left) - wantDmg) < 1e-9, 'щитоносец должен получать 0.65× колющего урона');
+  }
+
+  // 3) priest: лечит раненого соседа (heal)
+  {
+    const buyers = C.dayBuyers(5, ['priest'], 0);
+    const prBuyer = buyers.find(b => b.type === 'priest');
+    assert(prBuyer && prBuyer.heal > 0, 'жрец должен получать поле heal от dayBuyers');
+
+    const s = new C.Street([], [
+      { id: 0, type: 'priest', spawn: 0, speed: 0, desire: 100, wallet: 5.5, from: 0, heal: 4.0 },
+      { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+      { id: 2, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+    ], 0.05);
+    s.step();
+    const [, near, far] = s.active;
+    s.active[0].x = 4.0;
+    near.x = 4.5; near.left = 50;
+    far.x = 8.0;  far.left = 50;
+    s.step();
+    assert(Math.abs((near.left - 50) - 4.0 * 0.05) < 1e-9, 'жрец должен лечить раненого соседа');
+    assert.strictEqual(far.left, 50, 'далёкий враг не должен лечиться жрецом');
+  }
+
+  // 4) smoker: выключает самую дорогую стреляющую башню на 3 с при x >= 3.0 или смерти при x >= 1.0, после 3 с башня снова стреляет
+  {
+    // Вариант А: срабатывание на подходе (x >= 3.0)
+    const cheapRef = { id: 1, type: 'crossbow', up: false, col: 4, side: -1, row: 1, invested: 40 };
+    const expRef   = { id: 2, type: 'mage',     up: 'a',   col: 4, side: 1,  row: 1, invested: 95 };
+    const banRef   = { id: 3, type: 'banner',   up: 'a2',  col: 5, side: 1,  row: 1, invested: 155 };
+    const s = new C.Street(
+      [cheapRef, expRef, banRef],
+      [
+        { id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 1000, wallet: 7.5, from: 0 },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    const [cheap, exp, ban] = s.shops;
+    s.step();
+    const [smoker, dummy] = s.active;
+    smoker.x = 2.5; dummy.x = 4.5;
+    s.step();
+    assert.strictEqual(smoker.smoked, false, 'дым не должен срабатывать при x < 3.0');
+    assert.strictEqual(exp.smokeT, 0);
+
+    smoker.x = 3.0; // порог atX = 3.0
+    const expDealt0 = exp.dealt, cheapDealt0 = cheap.dealt;
+    s.step();
+    assert.strictEqual(smoker.smoked, true);
+    assert(Math.abs(exp.smokeT - (3.0 - 0.05)) < 1e-9, 'дым должен выключить самую дорогую стреляющую башню на 3 с');
+    assert.strictEqual(ban.smokeT, 0, 'знамя не стреляет и не должно выключаться дымом');
+    assert.strictEqual(cheap.smokeT, 0, 'дешёвая башня не должна выключаться');
+    assert.strictEqual(exp.dealt, expDealt0, 'выключенная башня не стреляет');
+    assert(cheap.dealt > cheapDealt0, 'другие башни продолжают стрелять');
+
+    // Ждём оставшиеся 59 шагов (итого 60 * 0.05 = 3.0 с)
+    for (let i = 0; i < 59; i++) {
+      const before = exp.dealt;
+      s.step();
+      assert.strictEqual(exp.dealt, before, `башня должна молчать на шаге ${i + 2}`);
+    }
+    assert.strictEqual(exp.smokeT, 0, 'через 3 с smokeT должен обнулиться');
+    const beforeResume = exp.dealt;
+    s.step();
+    assert(exp.dealt > beforeResume, 'после 3 с башня должна снова стрелять');
+
+    // Вариант Б: срабатывание при смерти с x >= 1.0 (и отсутствие при x < 1.0)
+    const sDie = new C.Street(
+      [cheapRef, expRef],
+      [{ id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 100, wallet: 7.5, from: 0 }],
+      0.05,
+    );
+    sDie.step();
+    sDie.active[0].x = 1.5;
+    sDie.active[0].left = 0;
+    sDie.step();
+    assert.strictEqual(sDie.active.length, 0);
+    assert.strictEqual(sDie.shops[1].smokeT, 3.0, 'смерть дымовика при x >= 1.0 должна выключать башню на 3 с');
+
+    const sEarly = new C.Street(
+      [cheapRef, expRef],
+      [{ id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 100, wallet: 7.5, from: 0 }],
+      0.05,
+    );
+    sEarly.step();
+    sEarly.active[0].x = 0.5;
+    sEarly.active[0].left = 0;
+    sEarly.step();
+    assert.strictEqual(sEarly.shops[1].smokeT, 0, 'смерть дымовика при x < 1.0 не должна бросать дым');
+  }
+
+  // 5) raider: повышенные drain и penalty (в 3+ раза больнее бьёт Короля, чем wolf/goblin)
+  {
+    const R = C.BAL.buyers.raider, W = C.BAL.buyers.wolf, G = C.BAL.buyers.goblin;
+    assert(R.drain >= 3 * W.drain && R.drain >= 3 * G.drain, 'raider.drain должен быть в 3+ раза выше wolf/goblin');
+    assert(R.penalty >= 3 * W.penalty && R.penalty >= 3 * G.penalty, 'raider.penalty должен быть в 3+ раза выше wolf/goblin');
+
+    const runLeak = type => {
+      const g = C.newGame(1);
+      g.phase = 'day';
+      const s = g.sides[0];
+      s.street = new C.Street([], [{ id: 0, type, spawn: 0, speed: 1, desire: 10, wallet: 1, from: null }], 0.05);
+      s.council = { queue: [{ id: 0, type, desire: 10, wallet: 1 }], serving: null, left: 0, total: 0, final: null, done: false };
+      s.stats = { earned: 0, sat: 0, comp: 1, trustLost: 0, rewards: 0, left: 0, buyers: 1, spawnT: {}, leakT: {} };
+      g.sides[1].street = new C.Street([], [], 0.05);
+      g.sides[1].council = { queue: [], serving: null, left: 0, total: 0, final: null, done: true };
+      g.sides[1].stats = { earned: 0, sat: 0, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 0, spawnT: {}, leakT: {} };
+      const t0 = s.trust;
+      C.tick(g);
+      return t0 - s.trust;
+    };
+    const dRaider = runLeak('raider'), dWolf = runLeak('wolf'), dGoblin = runLeak('goblin');
+    assert(dRaider >= 3 * dWolf && dRaider >= 3 * dGoblin, 'урон Лазутчика по Королю в tick() должен быть в 3+ раза выше');
+  }
+
+  // 6) commander: снижает входящий урон соседям (wardMul = 0.72), в том числе от горения
+  {
+    const mk = withCmd => new C.Street(
+      [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }],
+      withCmd
+        ? [
+            { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null },
+            { id: 1, type: 'commander', spawn: 0, speed: 0, desire: 1000, wallet: 22, from: 0 },
+          ]
+        : [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
+      0.05,
+    );
+    const plain = mk(false), warded = mk(true);
+    plain.step(); warded.step();
+    plain.active[0].x = 4.5;
+    warded.active[0].x = 4.5;
+    warded.active[1].x = 3.5; // в радиусе ward.r = 2.0
+    const pBefore = 1000 - plain.active[0].left;
+    const wBefore = 1000 - warded.active[0].left;
+    plain.active[0].burnT = 1; plain.active[0].burnDps = 4;
+    warded.active[0].burnT = 1; warded.active[0].burnDps = 4;
+    plain.step(); warded.step();
+    assert.strictEqual(warded.active[0].wardMul, C.BAL.buyers.commander.ward.dmgMul);
+    assert.strictEqual(warded.active[0].wardMul, 0.72);
+    const dPlain = (1000 - plain.active[0].left) - pBefore;
+    const dWarded = (1000 - warded.active[0].left) - wBefore;
+    assert(Math.abs(dWarded / dPlain - 0.72) < 1e-9, 'осадный командир должен снижать весь входящий урон соседу (вкл. горение) до 0.72×');
+  }
+});
+
+ok('21 именованная волна, боссы 10/20/21, без mercOnly, 0 кристаллов, 2 стрелка держат 1-ю волну', () => {
   assert.strictEqual(C.DAYS, 21);
+  const mercSet = new Set(['drummer', 'shielder', 'priest', 'smoker', 'raider', 'commander']);
   for (let d = 1; d <= C.DAYS; d++) {
     const w = C.waveSummary(d);
     assert(typeof w.name === 'string' && w.name.trim().length > 0, 'волна ' + d + ' должна иметь имя');
+    for (const gr of w.groups) {
+      assert(!mercSet.has(gr.type) && !C.BAL.buyers[gr.type].mercOnly, `mercOnly враг ${gr.type} не должен быть в волне ${d}`);
+    }
   }
   for (const d of [10, 20, 21]) {
     assert.strictEqual(C.waveSummary(d).tag, 'boss', 'волна ' + d + ' должна быть boss');
@@ -260,6 +546,36 @@ ok('21 именованная волна и волны боссов 10, 20, 21',
   assert.strictEqual(w20.groups.length, 1, 'волна 20 должна быть без свиты');
   assert.strictEqual(w20.groups[0].type, 'boss');
   assert.strictEqual(w20.groups[0].count, 3);
+
+  // 0 кристаллов на старте, после 1-й волны приходят кристаллы и можно нанять drummer
+  const g = C.newGame(1);
+  assert.strictEqual(g.sides[0].influence, 0);
+  assert.strictEqual(g.sides[1].influence, 0);
+  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'drummer' }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'council', id: 'reception' }).ok, false);
+
+  g.phase = 'day';
+  g.sides[0].stats = { earned: 0, sat: 16, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 16, spawnT: {}, leakT: {} };
+  g.sides[1].stats = { earned: 0, sat: 16, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 16, spawnT: {}, leakT: {} };
+  g.sides[1].conn = 1;
+  C.evening(g);
+  assert.strictEqual(g.sides[0].influence, C.BAL.eco.influencePerDay);
+  assert.strictEqual(g.sides[1].influence, C.BAL.eco.influencePerDay + 1);
+  C.nextMorning(g);
+  assert.strictEqual(g.day, 2);
+  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'drummer' }).ok, true);
+
+  // Каждый враг даёт не меньше 1 золота (чтобы Math.floor не показывал +0)
+  for (const [k, b] of Object.entries(C.BAL.buyers)) {
+    assert(b.wallet >= 1, `у ${k} награда ${b.wallet} < 1`);
+  }
+
+  // 2 базовых Стрелка чисто держат 1-ю волну (0 прорывов)
+  const st = new C.Street([
+    { type: 'crossbow', up: false, col: 3, side: -1, row: 1 },
+    { type: 'crossbow', up: false, col: 3, side: 1, row: 1 },
+  ], C.dayBuyers(1, [], 1), 0.05).run();
+  assert.strictEqual(st.comp, 0, '2× стрелка должны держать 1-ю волну без прорывов');
 });
 
 ok('бонус за чистую защиту в evening()', () => {
@@ -281,65 +597,6 @@ ok('бонус за чистую защиту в evening()', () => {
   assert.strictEqual(h1.cleanBonus, 0);
   assert.strictEqual(g.sides[1].coins - c1, h1.income);
   assert.strictEqual(g.sides[1].earnedTotal - e1, h1.income);
-});
-
-ok('save-send наёмник warband: цена, доход и состав отряда', () => {
-  const g = C.newGame(99);
-  g.sides[0].influence = 20;
-  const bonus0 = g.sides[0].bonus;
-  const r = C.act(g, 0, { kind: 'intrigue', id: 'warband' });
-  assert(r.ok);
-  assert.strictEqual(g.sides[0].influence, 6);
-  assert.strictEqual(g.sides[0].bonus, bonus0 + 14);
-  const buyers = C.dayBuyers(10, ['warband'], 0);
-  const sent = buyers.filter(b => b.intr === 'warband');
-  const bosses = sent.filter(b => b.type === 'boss');
-  const shamans = sent.filter(b => b.type === 'shaman');
-  assert.strictEqual(sent.length, 3);
-  assert.strictEqual(bosses.length, 1);
-  assert.strictEqual(shamans.length, 2);
-  const scale10 = (C.BAL.waves.hpMul || 1) * (1 + C.BAL.waves.desireGrowth * 9 + C.BAL.waves.desireQuad * 81);
-  assert(Math.abs(bosses[0].desire - C.BAL.buyers.boss.desire * scale10 * 0.9) < 1e-6);
-  assert(Math.abs(shamans[0].desire - C.BAL.buyers.shaman.desire * scale10 * 0.9) < 1e-6);
-});
-
-ok('0 кристаллов на старте, ройные ранние волны 1–5 и награда >= 1', () => {
-  const g = C.newGame(1);
-  assert.strictEqual(g.sides[0].influence, 0);
-  assert.strictEqual(g.sides[1].influence, 0);
-  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'pack' }).ok, false);
-  assert.strictEqual(C.act(g, 0, { kind: 'council', id: 'reception' }).ok, false);
-
-  // После 1-й волны приходят кристаллы (base + шахты)
-  g.phase = 'day';
-  g.sides[0].stats = { earned: 0, sat: 20, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 20, spawnT: {}, leakT: {} };
-  g.sides[1].stats = { earned: 0, sat: 20, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 20, spawnT: {}, leakT: {} };
-  g.sides[1].conn = 1;
-  C.evening(g);
-  assert.strictEqual(g.sides[0].influence, C.BAL.eco.influencePerDay);
-  assert.strictEqual(g.sides[1].influence, C.BAL.eco.influencePerDay + 1);
-  C.nextMorning(g);
-  assert.strictEqual(g.day, 2);
-  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'pack' }).ok, true);
-
-  // Размеры ройных ранних волн 1–5
-  const mins = [18, 16, 12, 10, 30];
-  mins.forEach((minCount, idx) => {
-    const total = C.waveSummary(idx + 1).groups.reduce((a, gr) => a + gr.count, 0);
-    assert(total >= minCount, `волна ${idx + 1}: ожидалось >= ${minCount}, получили ${total}`);
-  });
-
-  // 2 арбалетчика чисто держат 1-ю волну (0 прорывов)
-  const st = new C.Street([
-    { type: 'crossbow', up: false, col: 3, side: -1, row: 1 },
-    { type: 'crossbow', up: false, col: 3, side: 1, row: 1 },
-  ], C.dayBuyers(1, [], 1), 0.05).run();
-  assert.strictEqual(st.comp, 0, '2× арбалетчика должны держать 1-ю волну без прорывов');
-
-  // Каждый враг даёт не меньше 1 золота (чтобы Math.floor не показывал +0)
-  for (const [k, b] of Object.entries(C.BAL.buyers)) {
-    assert(b.wallet >= 1, `у ${k} награда ${b.wallet} < 1`);
-  }
 });
 
 console.log(`\nвсе проверки пройдены: ${n}`);

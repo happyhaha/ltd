@@ -176,24 +176,39 @@
 
   // ------------------------------------------------------------ нижняя панель
   const TAGTXT = { rest: 'передышка', peak: 'сильная', crowd: 'толпа!', boss: 'вожаки!' };
-  const ABILITY_SHORT = { wolf: 'быстрый', berserk: 'ярость', shaman: 'лечит', ghost: 'не замедл.', golem: 'не замедл.', boss: 'реген' };
-  const ABILITY_CLS = { wolf: 'fast', berserk: 'rage', shaman: 'heal', ghost: 'unslow', golem: 'unslow', boss: 'regen' };
+  const ABILITY_SHORT = {
+    wolf: 'быстрый', berserk: 'ярость', golem: 'не замедл.', boss: 'реген',
+    drummer: 'ускоряет', shielder: 'щит от стрел', priest: 'лечит', smoker: 'дым 3 с', raider: '×3 по Королю', commander: 'укрепляет',
+  };
+  const ABILITY_CLS = {
+    wolf: 'fast', berserk: 'rage', golem: 'unslow', boss: 'regen',
+    drummer: 'haste', shielder: 'shield', priest: 'heal', smoker: 'smoke', raider: 'raider', commander: 'ward',
+  };
+  function armorLabel(armorKey) {
+    return armorKey === 'unarmored' ? 'без брони' : C.ARMOR[armorKey].name.toLowerCase() + ' броня';
+  }
+  function abilityBadge(type, fallback) {
+    const ab = ABILITY_SHORT[type] || fallback;
+    if (!ab) return '';
+    const abCls = ABILITY_CLS[type] ? ' ' + ABILITY_CLS[type] : '';
+    return ` <span class="ab${abCls}">${ab}</span>`;
+  }
   function waveHTML(day, label) {
     const w = C.waveSummary(day);
     const title = label.startsWith('Следующая') ? `Следующая: ${w.name}` : `Волна ${day}: ${w.name}`;
     const tagBadge = w.tag ? ` <span class="wtag ${w.tag}">${TAGTXT[w.tag] || w.tag}</span>` : '';
     return `<div class="wave"><b>${title}${tagBadge}</b>` + w.groups.map(gr => {
-      const ab = ABILITY_SHORT[gr.type] || B.buyers[gr.type].ability;
-      const abCls = ABILITY_CLS[gr.type] ? ' ' + ABILITY_CLS[gr.type] : '';
-      const abBadge = ab ? ` <span class="ab${abCls}">${ab}</span>` : '';
-      return `<span class="nw">${Render.img('e', gr.type, '', 26)}${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${C.ARMOR[B.buyers[gr.type].armor].name.toLowerCase()} броня, здоровье ${fmt(gr.desire)})</small>${abBadge}</span>`;
+      const abBadge = abilityBadge(gr.type, B.buyers[gr.type].ability);
+      return `<span class="nw">${Render.img('e', gr.type, '', 26)}${gr.count} × ${B.buyers[gr.type].name.toLowerCase()} <small>(${armorLabel(B.buyers[gr.type].armor)}, здоровье ${fmt(gr.desire)})</small>${abBadge}</span>`;
     }).join('') + '</div>';
   }
   // против какой брони атака сильна и слаба
   function armorTxt(atk) {
     if (!atk) return '';
     const v = C.ATTACK[atk].vs, nm = k => C.ARMOR[k].name.toLowerCase();
-    const good = Object.keys(v).filter(k => v[k] >= 1.3).map(nm), bad = Object.keys(v).filter(k => v[k] <= 0.7).map(nm);
+    const sorted = Object.keys(v).sort((a, b) => v[b] - v[a]);
+    const good = sorted.filter(k => v[k] >= 1.3).map(nm);
+    const bad = sorted.filter(k => v[k] <= 0.75).map(nm);
     return `сильна: ${good.join(', ')} · слаба: ${bad.join(', ')}`;
   }
   function shopLine(t, up, short) {
@@ -257,10 +272,10 @@
     } else if (tab === 'intr') {
       const counts = {}; me.ordered.forEach(id => counts[id] = (counts[id] || 0) + 1);
       const intrHint = g.day === 1 && me.influence === 0
-        ? `На 1-й волне кристаллов нет — сфокусируйтесь на защите. Первые +${B.eco.influencePerDay + me.conn} кристалла появятся после волны.`
-        : 'Придут к сопернику с его волной. Дешёвые дают больше дохода, дорогие — сильнее давят.';
+        ? `На 1-й волне кристаллов нет — сфокусируйтесь на защите. Первые +${B.eco.influencePerDay + me.conn} кристалла появятся после волны. Этих наёмников нет в обычных волнах — каждый ломает защиту по-своему.`
+        : 'Этих наёмников нет в обычных волнах — каждый ломает защиту соперника по-своему и даёт доход.';
       body = `<p class="hint" style="margin:0 0 6px;font-size:13px">${intrHint}</p><div class="list">` +
-        B.intrigues.map(I => `<div class="li"><span class="ics">${I.groups.map(([t]) => Render.img('e', t, '', 32)).join('')}</span><div class="tx"><b>${I.name}${counts[I.id] ? ` · нанято ×${counts[I.id]}` : ''}</b><small>${I.what} · +${I.bonus} к доходу</small></div>
+        B.intrigues.map(I => `<div class="li"><span class="ics">${I.groups.map(([t]) => Render.img('e', t, '', 32)).join('')}</span><div class="tx"><b>${I.name}${counts[I.id] ? ` · нанято ×${counts[I.id]}` : ''}${abilityBadge(I.groups[0][0])}</b><small>${I.what} · +${I.bonus} к доходу</small></div>
         <button class="btn sm" data-intr="${I.id}" ${me.influence < I.cost ? 'disabled' : ''}>${ICO.infl}${I.cost}</button></div>`).join('') + '</div>';
     } else if (tab === 'council') {
       const couHint = g.day === 1 && me.influence === 0
@@ -460,22 +475,28 @@
 
   function showIntro() {
     const arm = Object.keys(C.ARMOR), atk = Object.keys(C.ATTACK);
-    const cell = v => `<td style="text-align:center;font-weight:700;color:${v >= 1.3 ? '#2f7a2a' : v <= 0.7 ? '#b3261e' : 'var(--soft)'}">${Math.round(v * 100)}%</td>`;
+    const cell = v => `<td style="text-align:center;font-weight:700;color:${v >= 1.3 ? '#2f7a2a' : v <= 0.75 ? '#b3261e' : 'var(--soft)'}">${Math.round(v * 100)}%</td>`;
     const matrix = `<div class="scroll"><table class="mx"><thead><tr><th></th>${arm.map(k => `<th><i class="dot" style="background:${C.ARMOR[k].color}"></i>${C.ARMOR[k].name}</th>`).join('')}</tr></thead>
       <tbody>${atk.map(k => `<tr><th><i class="dot" style="background:${C.ATTACK[k].color}"></i>${C.ATTACK[k].name}</th>${arm.map(a => cell(C.ATTACK[k].vs[a])).join('')}</tr>`).join('')}</tbody></table></div>`;
     const towers = C.TYPES.map(t => { const S = B.shops[t]; return `<li>${Render.img('t', t, false, 44)}<span><b>${S.name}</b> (${S.atk ? C.ATTACK[S.atk].name.toLowerCase() : 'поддержка'}, ${S.cost} золота) — ${S.role}.<br>${Render.img('t', t, 'a', 26)} «${S.ups.a.name}» → ${Render.img('t', t, 'a2', 26)} «${S.ups.a2.name}» — ${S.ups.a2.what}<br>${Render.img('t', t, 'b', 26)} «${S.ups.b.name}» → ${Render.img('t', t, 'b2', 26)} «${S.ups.b2.name}» — ${S.ups.b2.what}</span></li>`; }).join('');
-    const foes = Object.entries(B.buyers).map(([k, U]) => `<li>${Render.img('e', k, '', 40)}<span><b>${U.name}</b> — ${C.ARMOR[U.armor].name.toLowerCase()} броня${U.ability ? ', ' + U.ability : ''}.</span></li>`).join('');
+    const foes = Object.entries(B.buyers).filter(([, U]) => !U.mercOnly)
+      .map(([k, U]) => `<li>${Render.img('e', k, '', 40)}<span><b>${U.name}</b>${abilityBadge(k, U.ability)} — ${armorLabel(U.armor)}${U.ability ? ', ' + U.ability : ''}.</span></li>`).join('');
+    const mercs = B.intrigues.map(I => {
+      const t = I.groups[0][0], U = B.buyers[t];
+      return `<li>${Render.img('e', t, '', 40)}<span><b>${I.name}</b>${abilityBadge(t, U.ability)} <small>(<span class="nw">${ICO.infl}${I.cost}</span>, +${I.bonus} к доходу)</small> — ${armorLabel(U.armor)}, ${I.what}.</span></li>`;
+    }).join('');
     openOv(`<h2>Застава</h2><p class="lead">Дуэль башен: у каждого своё поле и свой Король, 21 волна.</p>
     <ul><li><b>Подготовка.</b> Видно, какие враги идут. Ставьте башни у дороги: каждая бьёт врагов в пределах дальности. За каждого убитого — золото, а чистая защита без прорывов даёт бонусное золото.</li>
     <li><b>Атака и броня.</b> У каждой башни свой тип атаки, у каждого врага — своя броня. Цветной значок рядом с полосой здоровья врага — его броня. Подбирайте башни под волну.</li>
-    <li><b>Улучшения.</b> У башни три уровня. Нажмите на свою башню: на втором уровне выбираете одну из двух веток, на третьем усиливаете выбранную.</li>
-    <li><b>Ритм волн.</b> После сильной волны обычно идёт передышка со слабыми врагами — время развиться. Сильные волны бьют по однообразной обороне, а толпы — по башням, которые бьют одну цель: против них хороши молот, катапульта и арбалетчики с пробивными болтами.</li>
+    <li><b>Башни и улучшения.</b> В распоряжении 6 башен: Стрелок, Казарма, Мортира, Маг, Снежная башня и Знамя. У каждой три уровня: нажмите на свою башню, чтобы на втором выбрать одну из двух веток, а на третьем усилить её.</li>
+    <li><b>Ритм волн.</b> После сильной волны обычно идёт передышка со слабыми врагами — время развиться. Сильные волны бьют по однообразной обороне, а толпы лучше всего останавливают Мортира, Казарма и Маг с цепной молнией. На 10-й и 20-й волнах приходят боссы (тролли-вожаки), а на 21-й — финал.</li>
     <li><b>Король.</b> Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам, пока ждут.</li>
-    <li><b>Наёмники.</b> За кристаллы отправляйте врагов на поле соперника. Дешёвые дают больше дохода за кристалл, а можно копить кристаллы 2–3 волны, чтобы ударить троллем или осадным владыкой под сложную волну.</li>
+    <li><b>Наёмники.</b> За кристаллы отправляйте на поле соперника 6 уникальных наёмников-подлянок, которых нет в обычных волнах. Каждый ломает защиту по-своему и навсегда увеличивает ваш доход.</li>
     <li><b>Победа.</b> Король соперника пал, или после 21 волны ваш Король здоровее.</li></ul>
     <h3 class="h3">Урон атаки по броне</h3>${matrix}
     <h3 class="h3">Башни</h3><ul class="sm icl">${towers}</ul>
-    <h3 class="h3">Враги</h3><ul class="sm icl">${foes}</ul>
+    <h3 class="h3">Враги волн</h3><ul class="sm icl">${foes}</ul>
+    <h3 class="h3">Наёмники</h3><ul class="sm icl">${mercs}</ul>
     <button class="btn go" data-a="close">Продолжить</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню</button><p class="proto">Прототип: черновые цифры баланса.</p>`);
   }
   let wbTimer;

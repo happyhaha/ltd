@@ -61,13 +61,23 @@ const Core = (function () {
     const w = BAL.waves.days[day - 1];
     let list = makeBuyers(w.groups.map(([type, count]) => ({ type, count })), day, w.iv || BAL.waves.interval, 0, null, w.k);
     if (incoming && incoming.length) {
-      const gs = [];
-      for (const id of incoming) for (const [type, count] of INTR[id].groups) gs.push({ type, count, mul: INTR[id].mul || 1, intr: id });
-      const mercTotal = gs.reduce((a, g) => a + g.count, 0);
-      const mercIv = mercTotal > 4 ? Math.max(0.32, Math.min(BAL.waves.interval, 6 / mercTotal)) : BAL.waves.interval;
-      list = list.concat(makeBuyers(gs, day, mercIv, 0.6, from));
+      const front = [], back = [];
+      for (const id of incoming) for (const [type, count] of INTR[id].groups) {
+        const g = { type, count, mul: INTR[id].mul || 1, intr: id };
+        if (BAL.buyers[type].tauntPierce) front.push(g); else back.push(g);
+      }
+      const frontTotal = front.reduce((a, g) => a + g.count, 0);
+      if (frontTotal) {
+        const frontIv = frontTotal > 4 ? Math.max(0.32, Math.min(BAL.waves.interval, 6 / frontTotal)) : BAL.waves.interval;
+        list = list.concat(makeBuyers(front, day, frontIv, 0, from));
+      }
+      const backTotal = back.reduce((a, g) => a + g.count, 0);
+      if (backTotal) {
+        const backIv = backTotal > 4 ? Math.max(0.32, Math.min(BAL.waves.interval, 6 / backTotal)) : BAL.waves.interval;
+        list = list.concat(makeBuyers(back, day, backIv, 0.6, from));
+      }
     }
-    list.sort((a, b) => a.spawn - b.spawn);
+    list.sort((a, b) => a.spawn - b.spawn || (BAL.buyers[b.type].tauntPierce ? 1 : 0) - (BAL.buyers[a.type].tauntPierce ? 1 : 0));
     list.forEach((b, i) => { b.id = i; if (margin) b.desire *= margin; });
     return list;
   }
@@ -84,7 +94,8 @@ const Core = (function () {
       this.dt = dt; this.L = BAL.street.length; this.t = 0;
       this.shops = shops.map(sh => {
         const st = stats(sh.type, sh.up), p = cellPos(sh.col, sh.row);
-        return { ref: sh, type: sh.type, st, x: p.x, lat: sh.side * p.d, d: p.d, rate: st.rate, range: st.range, dmgMul: 1, target: null, targets: [], dealt: 0, xin: 1, xout: -1 };
+        return { ref: sh, type: sh.type, st, x: p.x, lat: sh.side * p.d, d: p.d, rate: st.rate, range: st.range, dmgMul: 1, target: null, targets: [], dealt: 0, xin: 1, xout: -1,
+                 smokeT: 0, smokeAt: null, shotT: 0, shotN: 0, critAt: null };
       });
       // знамёна не складываются: на башню действует самое сильное знамя рядом
       for (const o of this.shops) {
@@ -98,17 +109,51 @@ const Core = (function () {
       this.pi = 0; this.active = []; this.income = 0; this.unmet = 0; this.comp = 0; this.sat = 0;
     }
     finished() { return this.pi >= this.pending.length && this.active.length === 0; }
-    // бронебойные болты вдвое уменьшают штраф брони (×0.6 становится ×0.8)
-    hitMul(s, b) { const m = vsArmor(s.st.atk, b.type); if (m >= 1 || !s.st.pierceArmor) return m; return s.st.pierceArmor === 'full' ? 1 : 1 - (1 - m) / 2; }
-    // brittle — «хрупкость» от снежной башни: цель получает больше урона от всех
-    hurt(s, b, dmg) { if (b.left <= EPS) return; dmg *= 1 + (b.brittle || 0); b.left -= dmg; b.hit = true; s.dealt += dmg; }
+    // щитоносец снижает получаемый колющий урон
+    hitMul(s, b) {
+      const m = vsArmor(s.st.atk, b.type);
+      const tp = BAL.buyers[b.type].tauntPierce;
+      return s.st.atk === 'pierce' && tp ? m * tp.dmgMul : m;
+    }
+    // brittle — «хрупкость» от снежной башни; wardMul — защита от осадного командира
+    hurt(s, b, dmg) { if (b.left <= EPS) return; dmg *= (1 + (b.brittle || 0)) * (b.wardMul || 1); b.left -= dmg; b.hit = true; s.dealt += dmg; }
     step() {
       const dt = this.dt, ev = [], act = this.active;
       while (this.pi < this.pending.length && this.pending[this.pi].spawn <= this.t + EPS) {
         const b = this.pending[this.pi++];
-        b.x = b.speed * (this.t - b.spawn); b.left = b.desire; b.state = 'walking'; b.burnT = 0; b.burnDps = 0; b.burnSource = null; act.push(b);
+        b.x = b.speed * (this.t - b.spawn); b.left = b.desire; b.state = 'walking'; b.burnT = 0; b.burnDps = 0; b.burnSource = null; b.smoked = false; act.push(b);
       }
-      for (const b of act) { b.slow = 1; b.hit = false; b.brittle = b.brittleNext || 0; b.brittleNext = 0; }
+      for (const b of act) { b.slow = 1; b.haste = 1; b.wardMul = 1; b.hit = false; b.brittle = b.brittleNext || 0; b.brittleNext = 0; }
+      const triggerSmoke = (b) => {
+        if (b.smoked) return;
+        const B = BAL.buyers[b.type];
+        if (!B.smoke) return;
+        b.smoked = true;
+        let best = null, bestIdx = -1, bestCost = -1, bestId = -1;
+        const pick = (requireUnsmoked) => {
+          for (let i = 0; i < this.shops.length; i++) {
+            const s = this.shops[i];
+            if (s.rate <= 0) continue;
+            if (requireUnsmoked && s.smokeT > EPS) continue;
+            const cost = s.ref.invested || BAL.shops[s.type].cost;
+            const id = s.ref.id || 0;
+            if (cost > bestCost || (cost === bestCost && (id > bestId || (id === bestId && i > bestIdx)))) {
+              best = s; bestIdx = i; bestCost = cost; bestId = id;
+            }
+          }
+        };
+        pick(true);
+        if (!best) pick(false);
+        if (best) { best.smokeT = Math.max(best.smokeT, B.smoke.dur); best.smokeAt = this.t; }
+      };
+      // ауры врагов (до стрельбы, чтобы башни сразу видели wardMul) и дым на подходе
+      for (const b of act) {
+        if (b.left <= EPS) continue;
+        const B = BAL.buyers[b.type];
+        if (B.haste) for (const o of act) if (o !== b && o.left > EPS && Math.abs(o.x - b.x) <= B.haste.r) o.haste = Math.max(o.haste, B.haste.mul);
+        if (B.ward) for (const o of act) if (o !== b && o.left > EPS && Math.abs(o.x - b.x) <= B.ward.r) o.wardMul = Math.min(o.wardMul, B.ward.dmgMul);
+        if (B.smoke && !b.smoked && b.x >= B.smoke.atX) triggerSmoke(b);
+      }
       const applyBurn = (b, st, s) => {
         const dps = st.burn.dps * s.dmgMul;
         if (dps >= b.burnDps || b.burnT <= EPS) { b.burnDps = dps; b.burnSource = s; }
@@ -117,6 +162,7 @@ const Core = (function () {
       for (const s of this.shops) {
         s.targets = [];
         if (s.rate <= 0) continue;
+        if (s.smokeT > 0) { s.smokeT = Math.max(0, s.smokeT - dt); if (s.smokeT <= EPS) s.smokeT = 0; continue; }
         const inR = b => b.left > EPS && b.x >= s.xin && b.x <= s.xout;
         const st = s.st, dmg0 = s.rate * s.dmgMul * dt;
         if (st.aoe) { // бьёт всех в зоне
@@ -125,7 +171,7 @@ const Core = (function () {
             if (st.slow) b.slow = Math.min(b.slow, st.slow);
             if (st.brittle) b.brittleNext = Math.max(b.brittleNext, st.brittle);
           }
-          if (st.kb) { // громовой молот: раз в несколько секунд отбрасывает всех назад (кроме вожаков)
+          if (st.kb) { // молот правосудия: раз в несколько секунд отбрасывает всех назад (кроме вожаков)
             s.kbT = (s.kbT || 0) + dt;
             if (s.targets.length && s.kbT >= st.kb.every) {
               s.kbT = 0; s.kbAt = this.t;
@@ -136,11 +182,29 @@ const Core = (function () {
         }
         let tg = s.target;
         if (tg && !(tg.state === 'walking' && inR(tg))) tg = null;
+        if (st.atk === 'pierce') { // щитоносец перехватывает колющий огонь
+          let tpTg = null;
+          for (const b of act) if (inR(b) && BAL.buyers[b.type].tauntPierce && (!tpTg || b.x > tpTg.x || (b.x === tpTg.x && b.id < tpTg.id))) tpTg = b;
+          if (tpTg) tg = tpTg;
+        }
         if (!tg) for (const b of act) if (inR(b) && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
         s.target = tg;
         if (!tg) continue;
         s.targets.push(tg);
-        this.hurt(s, tg, dmg0 * this.hitMul(s, tg));
+        const execMul = (st.execute && tg.left < tg.desire * st.execute.below) ? st.execute.mult : 1;
+        this.hurt(s, tg, dmg0 * this.hitMul(s, tg) * execMul);
+        if (st.crit) {
+          s.shotT += dt;
+          if (s.shotT + EPS >= st.crit.period) {
+            s.shotT = Math.max(0, s.shotT - st.crit.period);
+            s.shotN++;
+            if (s.shotN % st.crit.every === 0) {
+              const bonus = s.rate * s.dmgMul * st.crit.period * (st.crit.mult - 1) * this.hitMul(s, tg) * execMul;
+              this.hurt(s, tg, bonus);
+              s.critAt = this.t;
+            }
+          }
+        }
         if (st.slow) tg.slow = Math.min(tg.slow, st.slow);
         if (st.brittle) tg.brittleNext = Math.max(tg.brittleNext, st.brittle);
         if (st.burn) applyBurn(tg, st, s);
@@ -148,14 +212,13 @@ const Core = (function () {
           this.hurt(s, o, dmg0 * st.splash.k * this.hitMul(s, o));
           if (st.burn && st.burnAll) applyBurn(o, st, s);
         }
-        if (st.line) for (const o of act) if (o !== tg && o.left > EPS && o.x < tg.x && o.x >= tg.x - st.line.len) this.hurt(s, o, dmg0 * st.line.k * this.hitMul(s, o)); // болт баллисты прошивает колонну
         if (st.chain) {
           const near = act.filter(o => o !== tg && o.left > EPS && Math.abs(o.x - tg.x) <= st.chain.r).sort((a, b) => Math.abs(a.x - tg.x) - Math.abs(b.x - tg.x) || a.id - b.id).slice(0, st.chain.n - 1);
           for (const o of near) { this.hurt(s, o, dmg0 * st.chain.k * this.hitMul(s, o)); s.targets.push(o); }
         }
       }
       for (const b of act) if (b.burnT > 0 && b.left > EPS) {
-        const bdmg = b.burnDps * vsArmor('siege', b.type) * dt * (1 + (b.brittle || 0));
+        const bdmg = b.burnDps * vsArmor('siege', b.type) * dt * (1 + (b.brittle || 0)) * (b.wardMul || 1);
         b.left -= bdmg;
         if (b.burnSource) b.burnSource.dealt += bdmg;
         b.burnT -= dt;
@@ -169,11 +232,14 @@ const Core = (function () {
       }
       const still = [];
       for (const b of act) {
-        if (b.left <= EPS) { b.left = 0; b.state = 'satisfied'; this.income += b.wallet; this.sat++; ev.push({ k: 'sat', b }); continue; }
         const B = BAL.buyers[b.type];
+        if (b.left <= EPS) {
+          if (B.smoke && !b.smoked && b.x >= B.smoke.minDeathX) triggerSmoke(b);
+          b.left = 0; b.state = 'satisfied'; this.income += b.wallet; this.sat++; ev.push({ k: 'sat', b }); continue;
+        }
         // защита от бесконечной волны: после 4 минут враги бегут вперёд, не замедляясь
         const rush = this.t > 240;
-        const sp = b.speed * (B.unslowable || rush ? 1 : b.slow) * (B.rage && b.left < b.desire * 0.5 ? B.rage : 1) * (rush ? 2 : 1);
+        const sp = b.speed * (B.unslowable || rush ? 1 : b.slow) * (b.haste || 1) * (B.rage && b.left < b.desire * 0.5 ? B.rage : 1) * (rush ? 2 : 1);
         b.x += sp * dt;
         if (b.x >= this.L - EPS) { b.state = 'complainer'; this.comp++; this.unmet += b.left; ev.push({ k: 'comp', b }); continue; }
         still.push(b);
@@ -434,22 +500,40 @@ const Core = (function () {
       if (c.row === 2 && !stats(t, false).aura && stats(t, false).range < 3) break;
       if (s.coins - BAL.shops[t].cost > 60) act(g, si, { kind: 'build', type: t, col: c.col, side: c.side, row: c.row }); else break;
     }
-    // 5. Наёмники: бьём туда, где у соперника мало урона по этой броне.
-    // Агрессивный бот может копить кристаллы 2–3 волны перед сильными волнами и боссами.
+    // 5. Наёмники: подбираем подлянку под оборону соперника и состав текущей волны.
+    // Агрессивный бот может копить кристаллы на дорогих наёмников (smoker/raider/commander) перед сильными волнами и боссами.
     const curTag = BAL.waves.days[day - 1].tag;
     const nextTag = day < DAYS ? BAL.waves.days[day].tag : null;
-    const saveForBig = style === 'aggressive' && day >= 3 && day < DAYS && s.influence < 10
+    const saveForBig = style === 'aggressive' && day >= 3 && day < DAYS && s.influence < 11
       && curTag !== 'boss' && curTag !== 'peak'
       && (nextTag === 'boss' || nextTag === 'peak' || day % 3 !== 0);
     const skipMercs = saveForBig && rand(g) < 0.7;
     if (day >= 2 && !opts.noMercs && !skipMercs && rand(g) < aggro) {
       const reserve = low ? 3 : 0, cap = capacity(o);
+      const wDay = BAL.waves.days[day - 1], oppShops = o.shops || [];
+      const nCrossbow = oppShops.filter(x => x.type === 'crossbow').length;
+      const nFrost = oppShops.filter(x => x.type === 'frost').length;
+      const nExpensive = oppShops.filter(x => (x.invested || BAL.shops[x.type].cost) >= 85 || level(x.up) >= 2).length;
+      const hasType = t => wDay.groups.some(([gt]) => gt === t);
+      const isBoss = curTag === 'boss' || hasType('boss');
+      const isHeavyWave = isBoss || ((curTag === 'peak' || hasType('golem')) && (hasType('golem') || hasType('knight') || hasType('berserk')));
+      const isFastOrCrowd = curTag === 'crowd' || hasType('wolf') || hasType('goblin');
       for (let k = 0; k < 2; k++) {
         const mercOpts = BAL.intrigues.filter(I => I.cost <= s.influence - reserve);
         if (!mercOpts.length) break;
         let best = null, bv = -1;
         for (const I of mercOpts) {
-          const bt = I.groups[I.groups.length - 1][0], v = I.cost * (1 + 6 / (1 + cap[bt])) * (0.85 + 0.3 * rand(g));
+          const bt = I.groups[I.groups.length - 1][0];
+          let score = 1;
+          if (I.id === 'shielder') score = 1.0 + nCrossbow * 0.75 + (nCrossbow >= 2 ? 0.5 : 0);
+          else if (I.id === 'smoker') score = 0.8 + (nExpensive > 0 ? 1.1 + Math.min(1.0, nExpensive * 0.35) : 0);
+          else if (I.id === 'priest') score = 1.0 + (isBoss ? 1.6 : 0) + (isHeavyWave ? 0.8 : 0) + (hasType('golem') ? 0.5 : 0);
+          else if (I.id === 'commander') score = 1.0 + (isBoss ? 1.5 : 0) + (isHeavyWave ? 0.9 : 0) + (oppShops.length >= 4 ? 0.4 : 0);
+          else if (I.id === 'drummer') score = 1.0 + (nFrost === 0 ? 0.9 : 0) + (isFastOrCrowd ? 0.8 : 0);
+          else if (I.id === 'raider') score = 1.0 + (nFrost === 0 ? 0.9 : 0) + (isFastOrCrowd ? 0.65 : 0);
+          const dupMul = s.ordered.includes(I.id) && I.id !== 'smoker' && I.id !== 'raider' ? 0.45 : 1;
+          const costMul = style === 'aggressive' ? Math.pow(I.cost, 0.45) : Math.pow(I.cost, 0.25);
+          const v = score * costMul * (1 + 2 / (1 + cap[bt])) * dupMul * (0.85 + 0.3 * rand(g));
           if (v > bv) { bv = v; best = I; }
         }
         act(g, si, { kind: 'intrigue', id: best.id });
