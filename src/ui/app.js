@@ -16,9 +16,10 @@
   };
   const fmt = n => Math.floor(n + 1e-6);
 
-  let g, view = 'mine', tab = 'street', sel = null, previewType = null, speed = 1, paused = false, acc = 0, last = 0, lastSafe = null, shownPhase = null;
+  let g, view = 'mine', tab = 'street', sel = null, previewType = null, sellConfirmId = null, speed = 1, paused = false, acc = 0, last = 0, lastSafe = null, shownPhase = null;
   let mode = 'bot', botStyle = 'balanced';
   let panelState = { phase: null, day: null, tab: null, mpReady: false };
+  const needsSellConfirm = sh => sh.builtDay !== g.day || !!sh.up;
 
   function renderMuteBtn() {
     const btn = $('bMute'); if (!btn) return;
@@ -43,7 +44,7 @@
     onStart: () => {
       closeOv();
       g = C.newGame(1);
-      sel = null; previewType = null; tab = 'street'; shownPhase = null;
+      sel = null; previewType = null; sellConfirmId = null; tab = 'street'; shownPhase = null;
       onPhase(); renderPanel();
       toast('Соперник на месте. Готовьтесь к первой волне!', false, 3000);
     },
@@ -159,7 +160,7 @@
     const rivalHTML = mode === 'mp' && MP.isStarted() && !MP.linkOk()
       ? 'нет связи…'
       : g.phase === 'morning'
-        ? `${ICO.infl}${rvSnap.influence} · башен ${rvSnap.shops.length}${mpReadyTxt}`
+        ? `башен ${rvSnap.shops.length}${mpReadyTxt}`
         : `башен ${rv.shops.length} · наёмников ${sentBy(1)}`;
     if (hudCache.rival !== rivalHTML) { hudCache.rival = rivalHTML; $('hRival').innerHTML = rivalHTML; }
   }
@@ -210,7 +211,7 @@
       P.innerHTML = `<div class="speed" id="spd">${[['pause', paused ? 'Дальше' : 'Пауза'], [1, '×1'], [2, '×2'], [4, '×4']].map(([k, t]) =>
         `<button data-s="${k}" aria-pressed="${k === 'pause' ? paused : (!paused && speed === k)}">${t}</button>`).join('')}</div>
         <div class="stats"><div class="stat">Вы · золото <b id="dE0">${fmt(st.earned)}</b><br>убито <b id="dS0">${st.sat}</b> · прорвалось <b id="dC0">${st.comp}</b></div>
-        <div class="stat r">Соперник · <b id="dE1">${fmt(rs.earned)}</b><br>убито <b id="dS1">${rs.sat}</b> · прорвалось <b id="dC1">${rs.comp}</b></div></div>`;
+        <div class="stat r">Соперник<br>убито <b id="dS1">${rs.sat}</b> · прорвалось <b id="dC1">${rs.comp}</b></div></div>`;
       panelState = { phase: g.phase, day: g.day, tab, mpReady };
       return;
     }
@@ -237,17 +238,19 @@
       const shop = sel && C.shopAt(me, sel.col, sel.side, sel.row);
       if (!sel) body = `<p class="hint">Нажмите на клетку своего поля, чтобы поставить башню. Башня бьёт врагов на дороге в пределах своей дальности: чем ближе к дороге, тем дольше она их достаёт.</p><p class="hint">Башен: <b>${me.shops.length}</b> · доход за волну: <b>${B.eco.baseIncome + me.bonus}</b></p>`;
       else if (!shop) body = `<div class="opts o2">${C.TYPES.map(t => {
-        const S = B.shops[t], armed = previewType === t;
-        const sub = armed
-          ? `<span class="nw">Нажмите ещё раз</span><span class="nw">${ICO.coin}${S.cost}</span>`
-          : `<span class="nw">${atkDot(t)}${S.atk ? C.ATTACK[S.atk].name : 'аура'}</span><span class="nw">${ICO.coin}${S.cost}</span>`;
-        return `<button class="opt io${armed ? ' armed' : ''}" data-build="${t}" ${me.coins < S.cost ? 'disabled' : ''}>
+        const S = B.shops[t];
+        const sub = `<span class="nw">${atkDot(t)}${S.atk ? C.ATTACK[S.atk].name : 'Аура'}</span><span class="nw">${ICO.coin}${S.cost}</span>`;
+        return `<button class="opt io" data-build="${t}" ${me.coins < S.cost ? 'disabled' : ''}>
         ${Render.img('t', t, false, 30)}<span class="tx2"><span class="t">${S.name}</span><small class="c2">${sub}</small></span></button>`;
       }).join('')}</div>`;
       else {
         const S = B.shops[shop.type], r = C.refund(g, shop);
+        const confirm = needsSellConfirm(shop);
+        const armedSell = confirm && sellConfirmId === shop.id;
+        const sellLabel = !confirm ? `Отменить +${r}` : armedSell ? `Точно? +${r}` : `Продать +${r}`;
+        const sellCls = armedSell ? 'btn sm danger' : 'btn sm alt';
         body = `<div class="li" style="padding:4px 6px">${Render.img('t', shop.type, shop.up, 36)}<div class="tx"><b>${S.name}${shop.up ? ' · ' + S.ups[shop.up].name : ''} · ур. ${C.level(shop.up)}</b><small>${shopLine(shop.type, shop.up)}${S.atk ? ' · ' + armorTxt(S.atk) : ''}</small></div>
-          <button class="btn sm alt" data-sell="${shop.id}">Продать +${r}</button></div>
+          <button class="${sellCls}" data-sell="${shop.id}">${sellLabel}</button></div>
         ${C.level(shop.up) === 3 ? '<p class="hint" style="margin:8px 2px 0;font-size:13px">Башня на максимальном, третьем уровне.</p>' : `<div class="opts o2" style="margin-top:6px">${(shop.up ? [shop.up] : ['a', 'b']).map(br => { const nx = C.nextUp(shop.up, br), u = S.ups[nx]; return `<button class="opt io" data-up="${shop.id}" data-br="${br}" ${me.coins < u.cost ? 'disabled' : ''}>
           ${Render.img('t', shop.type, nx, 34)}<span class="tx2"><span class="t">${u.name} · ур. ${C.level(nx)}</span><small class="c2"><span class="nw">${ICO.coin}${u.cost}</span><span>${u.what}</span></small></span></button>`; }).join('')}</div>`}`;
       }
@@ -283,7 +286,7 @@
       if (!a) return;
       a.textContent = st.sat;
       $('dC' + i).textContent = st.comp;
-      $('dE' + i).textContent = fmt(st.earned);
+      const e = $('dE' + i); if (e) e.textContent = fmt(st.earned);
     }
   }
 
@@ -291,22 +294,34 @@
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.cancelReady) { MP.mpCancelReady(); return; }
-    if (d.menu) { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; shownPhase = null; renderPanel(); showMenu(); return; }
-    if (d.tab) { tab = d.tab; previewType = null; renderPanel(); return; }
+    if (d.menu) { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; sellConfirmId = null; shownPhase = null; renderPanel(); showMenu(); return; }
+    if (d.tab) { tab = d.tab; previewType = null; sellConfirmId = null; renderPanel(); return; }
     if (d.s) { if (d.s === 'pause') paused = !paused; else { speed = +d.s; paused = false; } renderPanel(); return; }
     if (b.id === 'bGo') { beginDay(); return; }
     let r;
     if (d.build) {
-      if (previewType !== d.build) { previewType = d.build; renderPanel(); return; }
       r = C.act(g, 0, { kind: 'build', type: d.build, col: sel.col, side: sel.side, row: sel.row });
-      previewType = null;
+      previewType = null; sellConfirmId = null;
       if (r.ok && typeof SFX !== 'undefined') SFX.build();
     } else if (d.up) {
       r = C.act(g, 0, { kind: 'upgrade', id: +d.up, branch: d.br });
+      sellConfirmId = null;
       if (r.ok && typeof SFX !== 'undefined') SFX.upgrade();
     } else if (d.sell) {
-      r = C.act(g, 0, { kind: 'sell', id: +d.sell });
-      if (r.ok) { if (typeof SFX !== 'undefined') SFX.sell(); toast('Продано: +' + r.msg + ' золота'); }
+      const sid = +d.sell;
+      const shop = g.sides[0].shops.find(x => x.id === sid);
+      const confirm = shop && needsSellConfirm(shop);
+      if (confirm && sellConfirmId !== sid) {
+        sellConfirmId = sid;
+        renderPanel();
+        return;
+      }
+      sellConfirmId = null;
+      r = C.act(g, 0, { kind: 'sell', id: sid });
+      if (r.ok) {
+        if (typeof SFX !== 'undefined') SFX.sell();
+        toast((confirm ? 'Продано: +' : 'Отменено: +') + r.msg + ' золота');
+      }
     } else if (d.intr) {
       r = C.act(g, 0, { kind: 'intrigue', id: d.intr });
       if (r.ok) toast('Нанято: ' + C.INTR[d.intr].name);
@@ -327,7 +342,7 @@
     const R = Render.rects().find(r => r.si === 0);
     if (!R) { if (view === 'rival') toast('Это поле соперника. Строить можно только на своём.'); return; }
     const c = Render.tapCell(R, px, py);
-    previewType = null;
+    previewType = null; sellConfirmId = null;
     if (!c) { sel = null; } else if (sel && sel.col === c.col && sel.side === c.side && sel.row === c.row) sel = null; else sel = c;
     tab = 'street'; renderPanel();
   });
@@ -340,11 +355,11 @@
   }
   function beginDay() {
     if (g.phase !== 'morning') return;
-    if (mode === 'mp') { sel = null; previewType = null; MP.mpReady(); return; }
+    if (mode === 'mp') { sel = null; previewType = null; sellConfirmId = null; MP.mpReady(); return; }
     startWave();
   }
   function startWave() {
-    sel = null; previewType = null; C.startDay(g); acc = 0; paused = false;
+    sel = null; previewType = null; sellConfirmId = null; C.startDay(g); acc = 0; paused = false;
     if (typeof SFX !== 'undefined') SFX.waveStart();
     setView('both'); renderPanel();
     const inc = g.sides[0].incoming;
@@ -359,7 +374,7 @@
     renderViews();
   }
   function nextDay() {
-    closeOv(); C.nextMorning(g); tab = 'street'; sel = null; previewType = null;
+    closeOv(); C.nextMorning(g); tab = 'street'; sel = null; previewType = null; sellConfirmId = null;
     if (mode === 'bot') C.botMorning(g, 1, botStyle);
     else MP.resetDayReady(g.day);
     saveSafe(); onPhase(); renderPanel();
@@ -367,7 +382,7 @@
   }
   function startBot() {
     closeOv(); MP.leaveGame(); mode = 'bot'; g = C.newGame((Math.random() * 1e9) | 0); C.botMorning(g, 1, botStyle);
-    sel = null; previewType = null; tab = 'street'; shownPhase = null; saveSafe(); onPhase(); renderPanel();
+    sel = null; previewType = null; sellConfirmId = null; tab = 'street'; shownPhase = null; saveSafe(); onPhase(); renderPanel();
   }
   function newMatch() { if (mode === 'bot') startBot(); else { MP.leaveGame(); showMenu(); } }
 
@@ -426,7 +441,7 @@
     const a = b.dataset.a;
     if (a === 'close') closeOv(); if (a === 'next') nextDay(); if (a === 'again') newMatch();
     if (a === 'bot') startBot(); if (a === 'host') { MP.leaveGame(); showHost(); }
-    if (a === 'menu') { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; shownPhase = null; renderPanel(); showMenu(); }
+    if (a === 'menu') { MP.leaveGame(); mode = 'bot'; g = C.newGame(1); sel = null; previewType = null; sellConfirmId = null; shownPhase = null; renderPanel(); showMenu(); }
     if (a === 'join') { const v = ($('iCode').value || '').replace(/\D/g, ''); if (!/^[0-9]{4}$/.test(v)) { toast('Код — 4 цифры', true); return; } MP.leaveGame(); showJoining(v); MP.joinGame(v, 'guest'); }
     if (a === 'copy') { const t = $('iLink').value; try { navigator.clipboard.writeText(t).then(() => toast('Ссылка скопирована'), () => { $('iLink').select(); toast('Выделите ссылку и скопируйте её'); }); } catch (err) { $('iLink').select(); } }
   });
@@ -458,9 +473,9 @@
     const inc = ha.incoming.length ? 'Соперник присылал: ' + mercList(ha.incoming) + '.' : 'Соперник в эту волну наёмников не присылал.';
     openOv(`<h2>Итоги волны ${g.day}</h2><p class="lead">${inc}</p>
     <div class="tbl"><div class="h"></div><div class="h">Вы</div><div class="h">Соперник</div>
-    ${row('Убито врагов', ha.sat, hb.sat)}${row('Прорвалось', ha.comp, hb.comp)}${row('Золото за убийства', fmt(ha.earned), fmt(hb.earned))}
-    ${row('Награда за наёмников', fmt(ha.rewards), fmt(hb.rewards))}${row('Урон Королю', fmt(ha.trustLost), fmt(hb.trustLost))}
-    ${row('Бонус за чистую защиту', ha.cleanBonus ? '+' + ha.cleanBonus : '0', hb.cleanBonus ? '+' + hb.cleanBonus : '0')}${row('Доход за волну', '+' + ha.income, '+' + hb.income)}${row('Здоровье Короля', fmt(a.trust) + '/' + a.trustMax, fmt(b.trust) + '/' + b.trustMax)}</div>
+    ${row('Убито врагов', ha.sat, hb.sat)}${row('Прорвалось', ha.comp, hb.comp)}${row('Золото за убийства', fmt(ha.earned), '—')}
+    ${row('Награда за наёмников', fmt(ha.rewards), '—')}${row('Урон Королю', fmt(ha.trustLost), fmt(hb.trustLost))}
+    ${row('Бонус за чистую защиту', ha.cleanBonus ? '+' + ha.cleanBonus : '0', '—')}${row('Доход за волну', '+' + ha.income, '—')}${row('Здоровье Короля', fmt(a.trust) + '/' + a.trustMax, fmt(b.trust) + '/' + b.trustMax)}</div>
     ${g.day < C.DAYS ? waveHTML(g.day + 1, 'Следующая: ') : ''}
     <button class="btn go" data-a="next">К волне ${g.day + 1}</button>`);
   }
