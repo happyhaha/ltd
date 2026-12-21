@@ -253,6 +253,13 @@ ok('21 именованная волна и волны боссов 10, 20, 21',
   for (const d of [10, 20, 21]) {
     assert.strictEqual(C.waveSummary(d).tag, 'boss', 'волна ' + d + ' должна быть boss');
   }
+  const w10 = C.waveSummary(10), w20 = C.waveSummary(20);
+  assert.strictEqual(w10.groups.length, 1, 'волна 10 должна быть без свиты');
+  assert.strictEqual(w10.groups[0].type, 'boss');
+  assert.strictEqual(w10.groups[0].count, 1);
+  assert.strictEqual(w20.groups.length, 1, 'волна 20 должна быть без свиты');
+  assert.strictEqual(w20.groups[0].type, 'boss');
+  assert.strictEqual(w20.groups[0].count, 3);
 });
 
 ok('бонус за чистую защиту в evening()', () => {
