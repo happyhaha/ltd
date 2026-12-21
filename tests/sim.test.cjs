@@ -296,4 +296,43 @@ ok('save-send наёмник warband: цена, доход и состав от�
   assert(Math.abs(shamans[0].desire - C.BAL.buyers.shaman.desire * scale10 * 0.9) < 1e-6);
 });
 
+ok('0 кристаллов на старте, ройные ранние волны 1–5 и награда >= 1', () => {
+  const g = C.newGame(1);
+  assert.strictEqual(g.sides[0].influence, 0);
+  assert.strictEqual(g.sides[1].influence, 0);
+  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'pack' }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'council', id: 'reception' }).ok, false);
+
+  // После 1-й волны приходят кристаллы (base + шахты)
+  g.phase = 'day';
+  g.sides[0].stats = { earned: 0, sat: 20, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 20, spawnT: {}, leakT: {} };
+  g.sides[1].stats = { earned: 0, sat: 20, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 20, spawnT: {}, leakT: {} };
+  g.sides[1].conn = 1;
+  C.evening(g);
+  assert.strictEqual(g.sides[0].influence, C.BAL.eco.influencePerDay);
+  assert.strictEqual(g.sides[1].influence, C.BAL.eco.influencePerDay + 1);
+  C.nextMorning(g);
+  assert.strictEqual(g.day, 2);
+  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'pack' }).ok, true);
+
+  // Размеры ройных ранних волн 1–5
+  const mins = [18, 16, 12, 10, 30];
+  mins.forEach((minCount, idx) => {
+    const total = C.waveSummary(idx + 1).groups.reduce((a, gr) => a + gr.count, 0);
+    assert(total >= minCount, `волна ${idx + 1}: ожидалось >= ${minCount}, получили ${total}`);
+  });
+
+  // 2 арбалетчика чисто держат 1-ю волну (0 прорывов)
+  const st = new C.Street([
+    { type: 'crossbow', up: false, col: 3, side: -1, row: 1 },
+    { type: 'crossbow', up: false, col: 3, side: 1, row: 1 },
+  ], C.dayBuyers(1, [], 1), 0.05).run();
+  assert.strictEqual(st.comp, 0, '2× арбалетчика должны держать 1-ю волну без прорывов');
+
+  // Каждый враг даёт не меньше 1 золота (чтобы Math.floor не показывал +0)
+  for (const [k, b] of Object.entries(C.BAL.buyers)) {
+    assert(b.wallet >= 1, `у ${k} награда ${b.wallet} < 1`);
+  }
+});
+
 console.log(`\nвсе проверки пройдены: ${n}`);

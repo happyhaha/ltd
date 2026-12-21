@@ -256,11 +256,17 @@
       }
     } else if (tab === 'intr') {
       const counts = {}; me.ordered.forEach(id => counts[id] = (counts[id] || 0) + 1);
-      body = `<p class="hint" style="margin:0 0 6px;font-size:13px">Придут к сопернику с его волной. Дешёвые дают больше дохода, дорогие — сильнее давят.</p><div class="list">` +
+      const intrHint = g.day === 1 && me.influence === 0
+        ? `На 1-й волне кристаллов нет — сфокусируйтесь на защите. Первые +${B.eco.influencePerDay + me.conn} кристалла появятся после волны.`
+        : 'Придут к сопернику с его волной. Дешёвые дают больше дохода, дорогие — сильнее давят.';
+      body = `<p class="hint" style="margin:0 0 6px;font-size:13px">${intrHint}</p><div class="list">` +
         B.intrigues.map(I => `<div class="li"><span class="ics">${I.groups.map(([t]) => Render.img('e', t, '', 32)).join('')}</span><div class="tx"><b>${I.name}${counts[I.id] ? ` · нанято ×${counts[I.id]}` : ''}</b><small>${I.what} · +${I.bonus} к доходу</small></div>
         <button class="btn sm" data-intr="${I.id}" ${me.influence < I.cost ? 'disabled' : ''}>${ICO.infl}${I.cost}</button></div>`).join('') + '</div>';
     } else if (tab === 'council') {
-      body = `<p class="hint" style="margin-top:0">Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам. Каждое улучшение Короля навсегда добавляет доход.</p><div class="list">` +
+      const couHint = g.day === 1 && me.influence === 0
+        ? `Кристаллы появятся после 1-й волны (+${B.eco.influencePerDay + me.conn}). Улучшения Короля усиливают защиту и навсегда дают доход.`
+        : 'Прорвавшиеся враги бьются с Королём по одному, остальные бьют по стенам. Каждое улучшение Короля навсегда добавляет доход.';
+      body = `<p class="hint" style="margin-top:0">${couHint}</p><div class="list">` +
         Object.entries(B.council.upgrades).map(([id, U]) => { const lv = me.upg[id], max = lv >= U.costs.length;
           return `<div class="li"><div class="tx"><b>${U.name}<span class="lv">${U.costs.map((_, i) => `<i class="${i < lv ? 'on' : ''}"></i>`).join('')}</span></b><small>${U.what} · +${U.bonus} к доходу</small></div>
           <button class="btn sm" data-cou="${id}" ${max || me.influence < U.costs[lv] ? 'disabled' : ''}>${max ? 'макс.' : ICO.infl + U.costs[lv]}</button></div>`; }).join('') + '</div>';

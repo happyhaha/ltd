@@ -63,7 +63,9 @@ const Core = (function () {
     if (incoming && incoming.length) {
       const gs = [];
       for (const id of incoming) for (const [type, count] of INTR[id].groups) gs.push({ type, count, mul: INTR[id].mul || 1, intr: id });
-      list = list.concat(makeBuyers(gs, day, BAL.waves.interval, 0.6, from));
+      const mercTotal = gs.reduce((a, g) => a + g.count, 0);
+      const mercIv = mercTotal > 4 ? Math.max(0.32, Math.min(BAL.waves.interval, 6 / mercTotal)) : BAL.waves.interval;
+      list = list.concat(makeBuyers(gs, day, mercIv, 0.6, from));
     }
     list.sort((a, b) => a.spawn - b.spawn);
     list.forEach((b, i) => { b.id = i; if (margin) b.desire *= margin; });
