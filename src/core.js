@@ -86,6 +86,10 @@ const Core = (function () {
     return { name: w.name || ('Волна ' + day), tag: w.tag || null, iv: w.iv || BAL.waves.interval, k: w.k || 1, groups: w.groups.map(([t, n]) => ({ type: t, count: n, desire: BAL.buyers[t].desire * dayScale(day) * (w.k || 1) })) };
   }
 
+  const FIRE_CD = { crossbow: 0.5, catapult: 1.0, stone: 0.7, mage: 0.6, frost: 0.6 };
+  const PROJ_SPEED = { crossbow: 16, catapult: 8.5, mage: 11, frost: 12 };
+  const PROJ_DUR = { crossbow: [0.10, 0.25], catapult: [0.20, 0.45], mage: [0.15, 0.30], frost: [0.15, 0.25] };
+
   // ---------------------------------------------------------------- симуляция поля
   // Башня бьёт врага, который ближе всех к выходу и в зоне её дальности, и держит его,
   // пока он не погибнет или не выйдет из зоны. Урон = rate × множитель атаки по броне × бонус знамён.
@@ -95,7 +99,8 @@ const Core = (function () {
       this.shops = shops.map(sh => {
         const st = stats(sh.type, sh.up), p = cellPos(sh.col, sh.row);
         return { ref: sh, type: sh.type, st, x: p.x, lat: sh.side * p.d, d: p.d, rate: st.rate, range: st.range, dmgMul: 1, target: null, targets: [], dealt: 0, xin: 1, xout: -1,
-                 smokeT: 0, smokeAt: null, shotT: 0, shotN: 0, critAt: null };
+                 smokeT: 0, smokeAt: null, shotT: 0, shotN: 0, critAt: null,
+                 cd: 0, fireSeq: 0, lastFireKind: null, lastTargets: [] };
       });
       // знамёна не складываются: на башню действует самое сильное знамя рядом
       for (const o of this.shops) {
@@ -107,6 +112,7 @@ const Core = (function () {
       for (const s of this.shops) if (s.rate > 0 && s.range > s.d) { const h = Math.sqrt(s.range * s.range - s.d * s.d); s.xin = s.x - h; s.xout = s.x + h; }
       this.pending = buyers.slice().sort((a, b) => a.spawn - b.spawn || a.id - b.id);
       this.pi = 0; this.active = []; this.income = 0; this.unmet = 0; this.comp = 0; this.sat = 0;
+      this.projs = []; this.impacts = []; this.projId = 0; this.fxId = 0;
     }
     finished() { return this.pi >= this.pending.length && this.active.length === 0; }
     // щитоносец снижает получаемый колющий урон
@@ -116,14 +122,22 @@ const Core = (function () {
       return s.st.atk === 'pierce' && tp ? m * tp.dmgMul : m;
     }
     // brittle — «хрупкость» от снежной башни; wardMul — защита от осадного командира
-    hurt(s, b, dmg) { if (b.left <= EPS) return; dmg *= (1 + (b.brittle || 0)) * (b.wardMul || 1); b.left -= dmg; b.hit = true; s.dealt += dmg; }
+    hurt(s, b, dmg) { if (b.left <= EPS) return; dmg *= (1 + (b.brittle || 0)) * (b.wardMul || 1); b.left -= dmg; b.hitT = 0.12; b.hit = true; s.dealt += dmg; }
     step() {
       const dt = this.dt, ev = [], act = this.active;
       while (this.pi < this.pending.length && this.pending[this.pi].spawn <= this.t + EPS) {
         const b = this.pending[this.pi++];
-        b.x = b.speed * (this.t - b.spawn); b.left = b.desire; b.state = 'walking'; b.burnT = 0; b.burnDps = 0; b.burnSource = null; b.smoked = false; act.push(b);
+        b.x = b.speed * (this.t - b.spawn); b.left = b.desire; b.state = 'walking'; b.burnT = 0; b.burnDps = 0; b.burnSource = null; b.smoked = false;
+        b.slow = 1; b.slowT = 0; b.brittle = 0; b.brittleT = 0; b.hitT = 0; b.hit = false; b.inFlight = 0;
+        act.push(b);
       }
-      for (const b of act) { b.slow = 1; b.haste = 1; b.wardMul = 1; b.hit = false; b.brittle = b.brittleNext || 0; b.brittleNext = 0; }
+      for (const b of act) {
+        b.haste = 1; b.wardMul = 1;
+        if (b.slowT > 0) { b.slowT = Math.max(0, b.slowT - dt); if (b.slowT <= EPS) { b.slowT = 0; b.slow = 1; } } else { b.slow = 1; }
+        if (b.brittleT > 0) { b.brittleT = Math.max(0, b.brittleT - dt); if (b.brittleT <= EPS) { b.brittleT = 0; b.brittle = 0; } } else { b.brittle = 0; }
+        if (b.brittleNext) { b.brittle = Math.max(b.brittle, b.brittleNext); b.brittleT = Math.max(b.brittleT, dt); b.brittleNext = 0; }
+        if (b.hitT > 0) { b.hitT = Math.max(0, b.hitT - dt); if (b.hitT <= EPS) { b.hitT = 0; b.hit = false; } } else { b.hit = false; }
+      }
       const triggerSmoke = (b) => {
         if (b.smoked) return;
         const B = BAL.buyers[b.type];
@@ -159,17 +173,64 @@ const Core = (function () {
         if (dps >= b.burnDps || b.burnT <= EPS) { b.burnDps = dps; b.burnSource = s; }
         b.burnT = Math.max(b.burnT, st.burn.t);
       };
+      const applySlow = (b, val, dur) => {
+        if (val < b.slow - EPS) { b.slow = val; b.slowT = dur; }
+        else if (Math.abs(val - b.slow) <= EPS) { b.slowT = Math.max(b.slowT, dur); }
+      };
+      const applyBrittle = (b, val, dur) => {
+        if (val > b.brittle + EPS) { b.brittle = val; b.brittleT = dur; }
+        else if (Math.abs(val - b.brittle) <= EPS) { b.brittleT = Math.max(b.brittleT, dur); }
+      };
+      // Фаза 1: полёт и прилёт снарядов (до стрельбы башен)
+      const keptProjs = [];
+      for (const pr of this.projs) {
+        pr.t += dt;
+        if (pr.tg && pr.tg.state === 'walking') pr.hitX = pr.tg.x;
+        if (pr.t + EPS < pr.dur) { keptProjs.push(pr); continue; }
+        if (pr.tg) pr.tg.inFlight = Math.max(0, (pr.tg.inFlight || 0) - pr.estDmg);
+        const s = pr.shop, st = s.st;
+        if (pr.tg && pr.tg.state === 'walking' && pr.tg.left > EPS) {
+          const execMul = (st.execute && pr.tg.left < pr.tg.desire * st.execute.below) ? st.execute.mult : 1;
+          const critMul = pr.isCrit ? st.crit.mult : 1;
+          this.hurt(s, pr.tg, pr.shotDmg * this.hitMul(s, pr.tg) * execMul * critMul);
+          if (st.slow) applySlow(pr.tg, st.slow, pr.fireCd + 0.3);
+          if (st.brittle) applyBrittle(pr.tg, st.brittle, pr.fireCd + 0.3);
+          if (st.burn) applyBurn(pr.tg, st, s);
+          if (pr.isCrit) s.critAt = this.t;
+        }
+        if (st.splash) {
+          for (const o of act) if (o !== pr.tg && o.left > EPS && Math.abs(o.x - pr.hitX) <= st.splash.r) {
+            this.hurt(s, o, pr.shotDmg * st.splash.k * this.hitMul(s, o));
+            if (st.burn && st.burnAll) applyBurn(o, st, s);
+          }
+        }
+        this.impacts.push({ id: ++this.fxId, kind: pr.kind, x: pr.hitX, tgId: pr.tg ? pr.tg.id : 0, r: pr.splashR, fire: pr.br === 'a', isCrit: pr.isCrit, t: this.t });
+      }
+      this.projs = keptProjs;
+      this.impacts = this.impacts.filter(imp => this.t - imp.t <= 0.5 + EPS);
+      // Фаза 2: стрельба башен с перезарядкой cd и учётом урона в полёте (inFlight)
       for (const s of this.shops) {
         s.targets = [];
         if (s.rate <= 0) continue;
         if (s.smokeT > 0) { s.smokeT = Math.max(0, s.smokeT - dt); if (s.smokeT <= EPS) s.smokeT = 0; continue; }
+        s.cd = Math.max(0, s.cd - dt);
+        const fireCd = FIRE_CD[s.type] || 0.6;
+        const shotDmg = s.rate * s.dmgMul * fireCd;
         const inR = b => b.left > EPS && b.x >= s.xin && b.x <= s.xout;
-        const st = s.st, dmg0 = s.rate * s.dmgMul * dt;
+        const st = s.st;
         if (st.aoe) { // бьёт всех в зоне
-          for (const b of act) if (inR(b)) {
-            this.hurt(s, b, dmg0 * this.hitMul(s, b)); s.targets.push(b);
-            if (st.slow) b.slow = Math.min(b.slow, st.slow);
-            if (st.brittle) b.brittleNext = Math.max(b.brittleNext, st.brittle);
+          const hitList = [];
+          for (const b of act) if (inR(b)) hitList.push(b);
+          s.targets = hitList;
+          if (hitList.length && s.cd <= EPS) {
+            s.cd = fireCd; s.fireSeq++;
+            s.lastFireKind = s.type === 'frost' ? 'frostRing' : 'slam';
+            s.lastTargets = hitList.slice();
+            for (const b of hitList) {
+              this.hurt(s, b, shotDmg * this.hitMul(s, b));
+              if (st.slow) applySlow(b, st.slow, fireCd + 0.3);
+              if (st.brittle) applyBrittle(b, st.brittle, fireCd + 0.3);
+            }
           }
           if (st.kb) { // молот правосудия: раз в несколько секунд отбрасывает всех назад (кроме вожаков)
             s.kbT = (s.kbT || 0) + dt;
@@ -180,42 +241,57 @@ const Core = (function () {
           }
           continue;
         }
-        let tg = s.target;
-        if (tg && !(tg.state === 'walking' && inR(tg))) tg = null;
+        const aliveForTarget = b => inR(b) && b.left - (b.inFlight || 0) > EPS;
+        let tg = null;
         if (st.atk === 'pierce') { // щитоносец перехватывает колющий огонь
-          let tpTg = null;
-          for (const b of act) if (inR(b) && BAL.buyers[b.type].tauntPierce && (!tpTg || b.x > tpTg.x || (b.x === tpTg.x && b.id < tpTg.id))) tpTg = b;
-          if (tpTg) tg = tpTg;
+          let tpAlive = null, tpAny = null;
+          for (const b of act) if (inR(b) && BAL.buyers[b.type].tauntPierce) {
+            if (aliveForTarget(b) && (!tpAlive || b.x > tpAlive.x || (b.x === tpAlive.x && b.id < tpAlive.id))) tpAlive = b;
+            if (!tpAny || b.x > tpAny.x || (b.x === tpAny.x && b.id < tpAny.id)) tpAny = b;
+          }
+          tg = tpAlive || tpAny;
         }
-        if (!tg) for (const b of act) if (inR(b) && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
-        s.target = tg;
-        if (!tg) continue;
-        s.targets.push(tg);
-        const execMul = (st.execute && tg.left < tg.desire * st.execute.below) ? st.execute.mult : 1;
-        this.hurt(s, tg, dmg0 * this.hitMul(s, tg) * execMul);
-        if (st.crit) {
-          s.shotT += dt;
-          if (s.shotT + EPS >= st.crit.period) {
-            s.shotT = Math.max(0, s.shotT - st.crit.period);
-            s.shotN++;
-            if (s.shotN % st.crit.every === 0) {
-              const bonus = s.rate * s.dmgMul * st.crit.period * (st.crit.mult - 1) * this.hitMul(s, tg) * execMul;
-              this.hurt(s, tg, bonus);
-              s.critAt = this.t;
+        if (!tg) {
+          if (s.target && s.target.state === 'walking' && aliveForTarget(s.target)) {
+            tg = s.target;
+          } else {
+            for (const b of act) if (aliveForTarget(b) && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
+          }
+          if (!tg) {
+            if (s.target && s.target.state === 'walking' && inR(s.target)) {
+              tg = s.target;
+            } else {
+              for (const b of act) if (inR(b) && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
             }
           }
         }
-        if (st.slow) tg.slow = Math.min(tg.slow, st.slow);
-        if (st.brittle) tg.brittleNext = Math.max(tg.brittleNext, st.brittle);
-        if (st.burn) applyBurn(tg, st, s);
-        if (st.splash) for (const o of act) if (o !== tg && o.left > EPS && Math.abs(o.x - tg.x) <= st.splash.r) {
-          this.hurt(s, o, dmg0 * st.splash.k * this.hitMul(s, o));
-          if (st.burn && st.burnAll) applyBurn(o, st, s);
+        s.target = tg;
+        if (!tg) continue;
+        s.targets.push(tg);
+        if (s.cd > EPS) continue;
+        s.cd = fireCd; s.fireSeq++;
+        if (st.chain) { // мгновенная цепная молния
+          const near = act.filter(o => o !== tg && o.left > EPS && Math.abs(o.x - tg.x) <= st.chain.r)
+            .sort((a, b) => Math.abs(a.x - tg.x) - Math.abs(b.x - tg.x) || a.id - b.id)
+            .slice(0, st.chain.n - 1);
+          const chainTargets = [tg].concat(near);
+          s.targets = chainTargets; s.lastFireKind = 'chain'; s.lastTargets = chainTargets.slice();
+          this.hurt(s, tg, shotDmg * this.hitMul(s, tg));
+          for (const o of near) this.hurt(s, o, shotDmg * st.chain.k * this.hitMul(s, o));
+          continue;
         }
-        if (st.chain) {
-          const near = act.filter(o => o !== tg && o.left > EPS && Math.abs(o.x - tg.x) <= st.chain.r).sort((a, b) => Math.abs(a.x - tg.x) - Math.abs(b.x - tg.x) || a.id - b.id).slice(0, st.chain.n - 1);
-          for (const o of near) { this.hurt(s, o, dmg0 * st.chain.k * this.hitMul(s, o)); s.targets.push(o); }
-        }
+        let isCrit = false;
+        if (st.crit) { s.shotN++; isCrit = (s.shotN % st.crit.every === 0); }
+        const kind = s.type === 'crossbow' ? 'bolt' : s.type === 'catapult' ? 'rock' : s.type === 'mage' ? 'orb' : 'shard';
+        const [minD, maxD] = PROJ_DUR[s.type] || [0.12, 0.28];
+        const spd = PROJ_SPEED[s.type] || 12;
+        const dist = Math.hypot(tg.x - s.x, s.d);
+        const dur = Math.max(minD, Math.min(maxD, dist / spd));
+        const estDmg = shotDmg * this.hitMul(s, tg) * (isCrit ? st.crit.mult : 1);
+        tg.inFlight = (tg.inFlight || 0) + estDmg;
+        const br = (s.ref.up || '')[0] || null;
+        s.lastFireKind = kind; s.lastTargets = [tg];
+        this.projs.push({ id: ++this.projId, shop: s, kind, tg, hitX: tg.x, t: 0, dur, shotDmg, estDmg, isCrit, br, splashR: st.splash ? st.splash.r : 0, fireCd });
       }
       for (const b of act) if (b.burnT > 0 && b.left > EPS) {
         const bdmg = b.burnDps * vsArmor('siege', b.type) * dt * (1 + (b.brittle || 0)) * (b.wardMul || 1);
@@ -547,7 +623,7 @@ const Core = (function () {
     }
   }
 
-  return { BAL, ARMOR, ATTACK, TYPES, INTR, DAYS, Street, newGame, act, startDay, tick, evening, nextMorning, botMorning,
+  return { BAL, ARMOR, ATTACK, TYPES, INTR, DAYS, FIRE_CD, Street, newGame, act, startDay, tick, evening, nextMorning, botMorning,
            waveSummary, dayBuyers, stats, cellPos, mult, vsArmor, allCells, shopAt, refund, capacity, rand, level, nextUp };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

@@ -27,7 +27,6 @@ const Render = (function () {
     goblin: 0.14, wolf: 0.14, warlock: 0.17, berserk: 0.16, knight: 0.165, golem: 0.215, boss: 0.255,
     drummer: 0.16, shielder: 0.175, priest: 0.155, smoker: 0.16, raider: 0.155, commander: 0.22,
   };
-  const FIRE_CD = { crossbow: 0.42, catapult: 0.95, mage: 0.58, frost: 0.65, stone: 0.72 };
   const fmt = n => Math.floor(n + 1e-6);
 
   const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -50,9 +49,9 @@ const Render = (function () {
   const ICONS = {};
   let terrainCache = { key: '', canvas: null, padX: 0, padY: 0 };
 
-  // Визуальное состояние анимации башен, летящих снарядов и вспышек (не влияет на src/core.js)
+  // Визуальное состояние анимации башен и вспышек (снаряды и попадания берутся из side.street)
   const aims = new Map();
-  let projs = [];
+  let seenImpact = [0, 0];
   let bursts = [];
   let lastNow = 0;
   let lastDayTime = -1;
@@ -62,7 +61,7 @@ const Render = (function () {
 
   function clearVfx() {
     aims.clear();
-    projs = [];
+    seenImpact = [0, 0];
     bursts = [];
   }
 
@@ -914,7 +913,7 @@ const Render = (function () {
 
     const live = g.phase === 'day' && side.street;
 
-    // Обновление углов наведения и генерация снарядов/SFX для живого боя
+    // Обновление углов наведения, отдачи, SFX и вспышек по реальным событиям боя
     const rtById = live ? new Map() : null;
     if (live) {
       for (const s2 of side.street.shops) {
@@ -925,7 +924,7 @@ const Render = (function () {
         let a = aims.get(key);
         const idleA = t === 'crossbow' ? (sh.side > 0 ? -Math.PI / 2 - 0.46 : -Math.PI / 2 + 0.46) : (sh.side > 0 ? Math.PI : 0);
         if (!a) {
-          a = { angle: idleA, recoil: 0, cd: hash01(sh.id * 11.7 + si * 3.3) * 0.18, kbSeen: null, critSeen: null };
+          a = { angle: idleA, recoil: 0, fireSeen: 0, kbSeen: null };
           aims.set(key, a);
         }
         const tg = s2.targets.filter(b => b.state === 'walking');
@@ -933,15 +932,6 @@ const Render = (function () {
         const smoked = s2.smokeT > 0;
 
         if (dtSim > 0) a.recoil = Math.max(0, a.recoil - dtSim * 5.2);
-
-        // Всплеск крита арбалетчика
-        if (t === 'crossbow' && s2.critAt != null && s2.critAt !== a.critSeen) {
-          a.critSeen = s2.critAt;
-          if (!rm && tg.length) {
-            const q0 = buyerGridXY(tg[0]);
-            bursts.push({ si, kind: 'crit', x: q0.x, y: q0.y, r: 0.48, t: 0, dur: 0.28 });
-          }
-        }
 
         // Если башня в дыму — не наводится, не стреляет и не делает отдачу
         if (smoked) continue;
@@ -960,44 +950,45 @@ const Render = (function () {
           if (!rm) bursts.push({ si, kind: 'kb', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: 0.42 });
         }
 
-        // Выпуск визуального снаряда/импульса по кулдауну
-        if (dtSim > 0 && tg.length) {
-          a.cd -= dtSim;
-          if (a.cd <= 0) {
-            a.cd = FIRE_CD[t] || 0.6;
-            a.recoil = 1;
-            if (si === 0 && typeof SFX !== 'undefined') SFX.shoot(t);
-            const br = (sh.up || '')[0] || null;
-            if (!rm) {
-              const q0 = buyerGridXY(tg[0]);
-              if (S.aoe) {
-                bursts.push({ si, kind: t === 'frost' ? 'frostRing' : 'slam', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: t === 'frost' ? 0.55 : 0.4 });
-              } else if (t === 'crossbow') {
-                const dur = Math.max(0.11, Math.min(0.24, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.055));
-                projs.push({ si, kind: 'bolt', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br });
-              } else if (t === 'catapult') {
-                const dur = Math.max(0.32, Math.min(0.55, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.14));
-                projs.push({ si, kind: 'rock', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br, splashR: S.splash ? S.splash.r : 0.9 });
-              } else if (t === 'mage' && S.chain) {
-                const ptsList = [];
-                let fx = pG.x, fy = pG.y;
-                tg.forEach((b, idx) => {
-                  const qb = buyerGridXY(b);
-                  ptsList.push(makeLightningPts(fx, fy, qb.x, qb.y, now * 0.013 + sh.id * 7 + idx * 19));
-                  fx = qb.x; fy = qb.y;
-                });
-                bursts.push({ si, kind: 'chain', segs: ptsList, t: 0, dur: 0.24 });
-              } else if (t === 'mage') {
-                const dur = Math.max(0.16, Math.min(0.3, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.095));
-                projs.push({ si, kind: 'orb', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br, splashR: S.splash ? S.splash.r : 0 });
-              } else if (t === 'frost') {
-                const dur = Math.max(0.16, Math.min(0.3, Math.hypot(q0.x - pG.x, q0.y - pG.y) * 0.09));
-                projs.push({ si, kind: 'shard', x0: pG.x, y0: pG.y, x1: q0.x, y1: q0.y, t: 0, dur, br });
-              } else if (t === 'stone') {
-                bursts.push({ si, kind: 'slam', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: 0.38 });
-              }
+        // Реакция на реальный выстрел башни из Core.Street
+        if (s2.fireSeq !== a.fireSeen) {
+          a.fireSeen = s2.fireSeq;
+          a.recoil = 1;
+          if (si === 0 && typeof SFX !== 'undefined') SFX.shoot(t);
+          if (!rm) {
+            if (s2.lastFireKind === 'frostRing') {
+              bursts.push({ si, kind: 'frostRing', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: 0.55 });
+            } else if (s2.lastFireKind === 'slam') {
+              bursts.push({ si, kind: 'slam', x: pG.x, y: pG.y, r: s2.range, t: 0, dur: 0.4 });
+            } else if (s2.lastFireKind === 'chain') {
+              const ptsList = [];
+              let fx = pG.x, fy = pG.y;
+              const list = Array.isArray(s2.lastTargets) ? s2.lastTargets : [];
+              list.forEach((b, idx) => {
+                if (!b || !Number.isFinite(b.x)) return;
+                const qb = buyerGridXY(b);
+                ptsList.push(makeLightningPts(fx, fy, qb.x, qb.y, now * 0.013 + sh.id * 7 + idx * 19));
+                fx = qb.x; fy = qb.y;
+              });
+              if (ptsList.length) bursts.push({ si, kind: 'chain', segs: ptsList, t: 0, dur: 0.24 });
             }
           }
+        }
+      }
+
+      // Обработка реальных попаданий снарядов из side.street.impacts
+      for (const imp of side.street.impacts || []) {
+        if (imp.id <= seenImpact[si]) continue;
+        seenImpact[si] = imp.id;
+        if (rm) continue;
+        const gx = 2.5 + (((imp.tgId || 0) * 7) % 3 - 1) * 0.2, gy = imp.x;
+        if (imp.kind === 'rock') {
+          bursts.push({ si, kind: 'splash', x: gx, y: gy, r: imp.r || 0.9, fire: !!imp.fire, t: 0, dur: 0.38, seed: gx * 3 + gy });
+        } else if (imp.kind === 'orb' && imp.r > 0) {
+          bursts.push({ si, kind: 'meteor', x: gx, y: gy, r: imp.r, t: 0, dur: 0.36 });
+        }
+        if (imp.isCrit) {
+          bursts.push({ si, kind: 'crit', x: gx, y: gy, r: 0.48, t: 0, dur: 0.28 });
         }
       }
     }
@@ -1139,26 +1130,42 @@ const Render = (function () {
         }
       }
 
-      // Летящие снаряды (поверх спрайтов башен и врагов)
-      for (const pr of projs) {
-        if (pr.si !== si) continue;
-        const p = Math.min(1, pr.t / pr.dur);
-        const gx = pr.x0 + (pr.x1 - pr.x0) * p, gy = pr.y0 + (pr.y1 - pr.y0) * p;
+      // Летящие снаряды из симуляции (поверх спрайтов башен и врагов)
+      for (const pr of st.projs || []) {
+        const p = Math.max(0, Math.min(1, pr.t / pr.dur));
+        const p0 = shopGridXY(pr.shop.ref);
+        const p1 = (pr.tg && pr.tg.state === 'walking')
+          ? buyerGridXY(pr.tg)
+          : { x: 2.5 + (((pr.tg ? pr.tg.id : 0) * 7) % 3 - 1) * 0.2, y: pr.hitX };
+        const x0 = p0.x, y0 = p0.y;
+        const dx = p1.x - x0, dy = p1.y - y0;
+        const gx = x0 + dx * p, gy = y0 + dy * p;
         const px = R.ox + gx * s, py = R.top + gy * s;
-        const dx = pr.x1 - pr.x0, dy = pr.y1 - pr.y0;
         const ang = Math.atan2(dy, dx);
 
         if (pr.kind === 'bolt') {
-          const tailP = Math.max(0, p - 0.38);
-          const tx = R.ox + (pr.x0 + dx * tailP) * s, ty = R.top + (pr.y0 + dy * tailP) * s;
-          cx.strokeStyle = 'rgba(38,28,16,0.55)';
-          cx.lineWidth = Math.max(3.6, s * 0.11);
+          const tailP = Math.max(0, p - (pr.isCrit ? 0.45 : 0.38));
+          const tx = R.ox + (x0 + dx * tailP) * s, ty = R.top + (y0 + dy * tailP) * s;
+          if (pr.isCrit) {
+            cx.strokeStyle = 'rgba(255,212,56,0.46)';
+            cx.lineWidth = Math.max(6, s * 0.2);
+            cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(px, py); cx.stroke();
+            const gr = cx.createRadialGradient(px, py, 0, px, py, s * 0.28);
+            gr.addColorStop(0, 'rgba(255,248,180,0.95)');
+            gr.addColorStop(0.5, 'rgba(255,204,40,0.55)');
+            gr.addColorStop(1, 'rgba(255,180,20,0)');
+            cx.fillStyle = gr;
+            cx.beginPath(); cx.arc(px, py, s * 0.28, 0, Math.PI * 2); cx.fill();
+          }
+          cx.strokeStyle = pr.isCrit ? 'rgba(92,50,6,0.72)' : 'rgba(38,28,16,0.55)';
+          cx.lineWidth = Math.max(pr.isCrit ? 4.4 : 3.6, s * (pr.isCrit ? 0.13 : 0.11));
           cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(px, py); cx.stroke();
-          cx.strokeStyle = pr.br === 'a' ? '#ffe47a' : pr.br === 'b' ? '#8ce8ff' : '#fff9e6';
-          cx.lineWidth = Math.max(2, s * 0.062);
+          cx.strokeStyle = pr.isCrit ? '#ffe44d' : (pr.br === 'a' ? '#ffe47a' : pr.br === 'b' ? '#8ce8ff' : '#fff9e6');
+          cx.lineWidth = Math.max(pr.isCrit ? 2.6 : 2, s * (pr.isCrit ? 0.08 : 0.062));
           cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(px, py); cx.stroke();
           cx.save(); cx.translate(px, py); cx.rotate(ang);
-          poly([[s * 0.14, 0], [-s * 0.09, -s * 0.062], [-s * 0.09, s * 0.062]], '#ffffff', '#2b2118', 1.1);
+          const ts = pr.isCrit ? 1.25 : 1;
+          poly([[s * 0.14 * ts, 0], [-s * 0.09 * ts, -s * 0.062 * ts], [-s * 0.09 * ts, s * 0.062 * ts]], pr.isCrit ? '#ffd83d' : '#ffffff', pr.isCrit ? '#5c3206' : '#2b2118', pr.isCrit ? 1.3 : 1.1);
           cx.restore();
         } else if (pr.kind === 'rock') {
           const arc = Math.sin(Math.PI * p);
@@ -1169,8 +1176,8 @@ const Render = (function () {
           // Хвост дыма или пламени
           const tailP = Math.max(0, p - 0.14);
           const tailP2 = Math.max(0, p - 0.24);
-          const tx = R.ox + (pr.x0 + dx * tailP) * s, ty = R.top + (pr.y0 + dy * tailP) * s - Math.sin(Math.PI * tailP) * s * 0.38;
-          const tx2 = R.ox + (pr.x0 + dx * tailP2) * s, ty2 = R.top + (pr.y0 + dy * tailP2) * s - Math.sin(Math.PI * tailP2) * s * 0.38;
+          const tx = R.ox + (x0 + dx * tailP) * s, ty = R.top + (y0 + dy * tailP) * s - Math.sin(Math.PI * tailP) * s * 0.38;
+          const tx2 = R.ox + (x0 + dx * tailP2) * s, ty2 = R.top + (y0 + dy * tailP2) * s - Math.sin(Math.PI * tailP2) * s * 0.38;
           if (pr.br === 'a') {
             ell(tx2, ty2, s * 0.075, s * 0.075, 'rgba(255,104,24,0.42)');
             ell(tx, ty, s * 0.11, s * 0.11, 'rgba(255,158,44,0.68)');
@@ -1197,7 +1204,7 @@ const Render = (function () {
           ell(px, py, rad * 0.56, rad * 0.56, '#ffffff', isFire ? '#8a3208' : '#3a1a66', 0.9);
         } else if (pr.kind === 'shard') {
           const tailP = Math.max(0, p - 0.25);
-          const tx = R.ox + (pr.x0 + dx * tailP) * s, ty = R.top + (pr.y0 + dy * tailP) * s;
+          const tx = R.ox + (x0 + dx * tailP) * s, ty = R.top + (y0 + dy * tailP) * s;
           cx.strokeStyle = 'rgba(180,236,255,0.6)';
           cx.lineWidth = Math.max(2, s * 0.055);
           cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(px, py); cx.stroke();
@@ -1864,21 +1871,6 @@ const Render = (function () {
   function advanceVfx(dtSim, rm) {
     if (dtSim <= 0) return;
     if (rm) { clearVfx(); return; }
-    const keptP = [];
-    for (const pr of projs) {
-      pr.t += dtSim;
-      if (pr.t >= pr.dur) {
-        if (pr.kind === 'rock') {
-          bursts.push({ si: pr.si, kind: 'splash', x: pr.x1, y: pr.y1, r: pr.splashR || 0.9, fire: pr.br === 'a', t: 0, dur: 0.38, seed: pr.x1 * 3 + pr.y1 });
-        } else if (pr.kind === 'orb' && pr.splashR > 0) {
-          bursts.push({ si: pr.si, kind: 'meteor', x: pr.x1, y: pr.y1, r: pr.splashR, t: 0, dur: 0.36 });
-        }
-      } else {
-        keptP.push(pr);
-      }
-    }
-    projs = keptP;
-
     const keptB = [];
     for (const b of bursts) {
       b.t += dtSim;

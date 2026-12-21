@@ -83,13 +83,17 @@ ok('зеркальная симуляция для мультиплеера', ()
 });
 
 ok('burn: истечение, сброс DPS, синергия с brittle, учёт burnSource.dealt и wardMul', () => {
+  const flushProjs = s => { for (let i = 0; i < 40 && s.projs.length; i++) s.step(); assert.strictEqual(s.projs.length, 0, 'снаряды должны долететь'); };
   // 1) Истечение и сброс DPS: сильный поджог (напалм) истекает, затем слабый (огненные снаряды) не наследует DPS
   const strongCat = [{ type: 'catapult', up: 'a2', col: 1, side: 1, row: 1 }];
   const weakCat = [{ type: 'catapult', up: 'a', col: 6, side: 1, row: 1 }];
   const b1 = { id: 0, type: 'knight', spawn: 0, speed: 0.0, desire: 1000, wallet: 5, from: null };
   const s = new C.Street(strongCat, [b1], 0.05);
-  s.step();
+  s.step(); // вылет снаряда напалма
   const active = s.active[0];
+  assert.strictEqual(s.projs.length, 1);
+  assert.strictEqual(active.burnT, 0, 'горение не должно наложиться до прилёта снаряда');
+  flushProjs(s);
   assert.strictEqual(active.burnDps, C.BAL.shops.catapult.ups.a2.burn.dps);
   assert.strictEqual(active.burnSource, s.shops[0]);
   const dealtBefore = s.shops[0].dealt;
@@ -111,8 +115,11 @@ ok('burn: истечение, сброс DPS, синергия с brittle, уч�
   assert.strictEqual(a2.burnT, 0);
   assert.strictEqual(a2.burnDps, 0);
   assert.strictEqual(a2.burnSource, null);
-  a2.x = 6.5; // теперь слабая мортира поджигает заново
+  a2.x = 6.5; // теперь слабая мортира стреляет и поджигает заново по прилёту
   s2.step();
+  assert.strictEqual(s2.projs.length, 1);
+  assert.strictEqual(a2.burnT, 0);
+  flushProjs(s2);
   assert.strictEqual(a2.burnDps, C.BAL.shops.catapult.ups.a.burn.dps);
   assert.strictEqual(a2.burnSource, s2.shops[0]);
 
@@ -202,7 +209,8 @@ ok('валидации act(): границы, занятая клетка, зо�
 });
 
 ok('боевые механики: brittle, chain, crit, execute, slow и kb', () => {
-  // brittle увеличивает входящий урон от другой башни
+  const flushProjs = s => { for (let i = 0; i < 40 && s.projs.length; i++) s.step(); assert.strictEqual(s.projs.length, 0, 'снаряды должны долететь'); };
+  // brittle увеличивает входящий урон от другой башни (снаряды frost.a2 и mage летят по 0.15 с)
   const frostAndMage = new C.Street([
     { type: 'frost', up: 'a2', col: 4, side: 1, row: 1 },
     { type: 'mage', up: false, col: 4, side: -1, row: 1 },
@@ -212,14 +220,17 @@ ok('боевые механики: brittle, chain, crit, execute, slow и kb', (
   ], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
   frostAndMage.step(); mageOnly.step();
   frostAndMage.active[0].x = mageOnly.active[0].x = 4.5;
-  frostAndMage.step(); mageOnly.step(); // шаг 1 накладывает brittleNext -> становится brittle на шаге 2
-  const m1Before = frostAndMage.shops[1].dealt, m0Before = mageOnly.shops[0].dealt;
-  frostAndMage.step(); mageOnly.step();
-  const dBrittle = frostAndMage.shops[1].dealt - m1Before;
-  const dPlain = mageOnly.shops[0].dealt - m0Before;
+  frostAndMage.step(); mageOnly.step(); // вылет снарядов
+  assert.strictEqual(frostAndMage.shops[1].dealt, 0);
+  assert.strictEqual(mageOnly.shops[0].dealt, 0);
+  flushProjs(frostAndMage); flushProjs(mageOnly); // frost (shops[0]) прилетает в том же тике раньше mage (shops[1]) и вешает brittle
+  const dBrittle = frostAndMage.shops[1].dealt;
+  const dPlain = mageOnly.shops[0].dealt;
+  assert.strictEqual(frostAndMage.active[0].brittle, C.BAL.shops.frost.ups.a2.brittle);
+  assert(dPlain > 0);
   assert(Math.abs(dBrittle / dPlain - (1 + C.BAL.shops.frost.ups.a2.brittle)) < 1e-9, 'brittle должен усиливать урон другой башни');
 
-  // chain бьёт ближайших соседей
+  // chain бьёт ближайших соседей мгновенно в тик выстрела
   const chain = new C.Street(
     [{ type: 'mage', up: 'b', col: 4, side: 1, row: 1 }],
     [
@@ -236,10 +247,11 @@ ok('боевые механики: brittle, chain, crit, execute, slow и kb', (
   chain.active[2].x = 3.5;
   chain.active[3].x = 1.0; // далеко
   chain.step();
+  assert.strictEqual(chain.projs.length, 0, 'цепная молния должна бить мгновенно без снаряда');
   assert(chain.active[0].left < 100 && chain.active[1].left < 100 && chain.active[2].left < 100, 'цепная молния должна задеть 3 врагов');
   assert.strictEqual(chain.active[3].left, 100, 'далёкий враг не должен получить урон от цепи');
 
-  // crit у crossbow.b и crossbow.b2 (детерминированно для dt=0.05 и dt=0.1)
+  // crit у crossbow.b и crossbow.b2 (детерминированно для dt=0.05 и dt=0.1 с учётом FIRE_CD и полёта снаряда)
   for (const up of ['b', 'b2']) {
     const cr = C.BAL.shops.crossbow.ups[up].crit;
     for (const dt of [0.05, 0.1]) {
@@ -248,29 +260,37 @@ ok('боевые механики: brittle, chain, crit, execute, slow и kb', (
         [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
         dt,
       );
-      s.step(); // спавн вне дальности, shotT = 0
+      s.step(); // спавн вне дальности, cd = 0, shotN = 0
       s.active[0].x = 4.5;
       const sh = s.shops[0];
-      const baseStep = sh.rate * C.vsArmor('pierce', 'knight') * dt;
-      const expectedBonus = sh.rate * cr.period * (cr.mult - 1) * C.vsArmor('pierce', 'knight');
-      const stepsToCrit = Math.round((cr.period * cr.every) / dt);
+      const fireCd = C.FIRE_CD.crossbow;
+      const normalShot = sh.rate * fireCd * C.vsArmor('pierce', 'knight');
+      const expectedBonus = normalShot * (cr.mult - 1);
+      const cdSteps = Math.round(fireCd / dt);
+      const flightSteps = Math.round(0.10 / dt); // dist=1.0 -> min dur = 0.10
+      const expectedCritStep = 1 + (cr.every - 1) * cdSteps + flightSteps;
       let critStep = -1, critExtra = 0;
-      for (let i = 1; i <= stepsToCrit + 2; i++) {
+      const hits = [];
+      for (let i = 1; i <= expectedCritStep + 2; i++) {
         const prev = sh.dealt;
         s.step();
         const delta = sh.dealt - prev;
+        if (delta > 0) hits.push({ step: i, delta });
         if (sh.critAt !== null && critStep < 0) {
           critStep = i;
-          critExtra = delta - baseStep;
+          critExtra = delta - normalShot;
         }
       }
-      assert.strictEqual(critStep, stepsToCrit, `crossbow.${up} dt=${dt}: крит должен сработать на шаге ${stepsToCrit}`);
-      assert.strictEqual(sh.shotN, Math.floor(((stepsToCrit + 2) * dt + 1e-9) / cr.period));
+      assert.strictEqual(hits.length, cr.every, `crossbow.${up} dt=${dt}: должно прилететь ровно ${cr.every} выстрела`);
+      assert(Math.abs(hits[0].delta - normalShot) < 1e-9, `crossbow.${up} dt=${dt}: 1-й выстрел обычный`);
+      assert(Math.abs(hits[1].delta - normalShot) < 1e-9, `crossbow.${up} dt=${dt}: 2-й выстрел обычный`);
+      assert.strictEqual(critStep, expectedCritStep, `crossbow.${up} dt=${dt}: крит должен прилететь на шаге ${expectedCritStep}`);
+      assert.strictEqual(sh.shotN, cr.every);
       assert(Math.abs(critExtra - expectedBonus) < 1e-9, `crossbow.${up} dt=${dt}: бонус крита должен совпадать с формулой`);
     }
   }
 
-  // execute у crossbow.b2: +50% урона при <40% HP
+  // execute у crossbow.b2: +50% урона при <40% HP (проверяется на тике попадания)
   const ex = C.BAL.shops.crossbow.ups.b2.execute;
   const exHigh = new C.Street(
     [{ type: 'crossbow', up: 'b2', col: 4, side: 1, row: 1 }],
@@ -282,17 +302,20 @@ ok('боевые механики: brittle, chain, crit, execute, slow и kb', (
     [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
     0.05,
   );
-  exHigh.step(); exLow.step(); // шаг 1: враг появляется и сразу получает 1-й удар (оба >= 40% HP)
+  exHigh.step(); exLow.step(); // спавн вне дальности
   exHigh.active[0].x = exLow.active[0].x = 4.5;
   exHigh.active[0].left = 500; // 50% HP
   exLow.active[0].left = 350;  // 35% HP (<40%)
-  const hBefore = exHigh.shops[0].dealt, lBefore = exLow.shops[0].dealt;
-  exHigh.step(); exLow.step();
-  const dHigh = exHigh.shops[0].dealt - hBefore, dLow = exLow.shops[0].dealt - lBefore;
+  exHigh.step(); exLow.step(); // вылет болтов
+  assert.strictEqual(exHigh.shops[0].dealt, 0);
+  assert.strictEqual(exLow.shops[0].dealt, 0);
+  flushProjs(exHigh); flushProjs(exLow);
+  const dHigh = exHigh.shops[0].dealt, dLow = exLow.shops[0].dealt;
+  assert(dHigh > 0);
   assert(Math.abs(dLow / dHigh - ex.mult) < 1e-9, 'execute должен давать +50% урона при <40% HP');
 
-  // slow у crossbow.a2 и stone.a2
-  for (const [type, up] of [['crossbow', 'a2'], ['stone', 'a2']]) {
+  // slow у crossbow.a2 (через снаряд) и stone.a2 (мгновенный AoE)
+  for (const [type, up, expectFlight] of [['crossbow', 'a2', true], ['stone', 'a2', false]]) {
     const wantSlow = C.BAL.shops[type].ups[up].slow;
     const s = new C.Street(
       [{ type, up, col: 4, side: 1, row: 1 }],
@@ -302,9 +325,15 @@ ok('боевые механики: brittle, chain, crit, execute, slow и kb', (
     s.step();
     const b = s.active[0];
     b.x = 4.5;
-    s.step();
+    let prevX = b.x, hitStep = 0;
+    for (let i = 1; i <= 20; i++) {
+      prevX = b.x;
+      s.step();
+      if (b.slow === wantSlow) { hitStep = i; break; }
+    }
     assert.strictEqual(b.slow, wantSlow, `${type}.${up} должен замедлять цель до ${wantSlow}`);
-    assert(Math.abs((b.x - 4.5) - 1.0 * wantSlow * 0.05) < 1e-9, `${type}.${up}: скорость движения должна снизиться`);
+    assert(expectFlight ? hitStep > 1 : hitStep === 1, `${type}.${up}: неожиданный тик наложения slow (${hitStep})`);
+    assert(Math.abs((b.x - prevX) - 1.0 * wantSlow * 0.05) < 1e-9, `${type}.${up}: скорость движения должна снизиться в тик попадания`);
   }
 
   // kb ограничивается 3 отбрасываниями и не действует на boss и golem
@@ -378,8 +407,14 @@ ok('наёмники: все 6 механик (drummer, shielder, priest, smoker
     const gobLeftBefore = gob.left, shLeftBefore = sh.left;
     s.step();
     assert.strictEqual(s.shops[0].target, sh, 'стрелок должен переключиться на щитоносца');
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].tg, sh, 'снаряд должен лететь в щитоносца');
     assert.strictEqual(gob.left, gobLeftBefore, 'гоблин не должен получить урон под прикрытием щитоносца');
-    const wantDmg = C.BAL.shops.crossbow.base.rate * C.vsArmor('pierce', 'shielder') * 0.65 * 0.05;
+    assert.strictEqual(sh.left, shLeftBefore, 'урон не должен наноситься до прилёта снаряда');
+    for (let i = 0; i < 20 && s.projs.length; i++) s.step();
+    assert.strictEqual(s.projs.length, 0);
+    assert.strictEqual(gob.left, gobLeftBefore, 'гоблин не должен получить урон под прикрытием щитоносца');
+    const wantDmg = C.BAL.shops.crossbow.base.rate * C.FIRE_CD.crossbow * C.vsArmor('pierce', 'shielder') * 0.65;
     assert(Math.abs((shLeftBefore - sh.left) - wantDmg) < 1e-9, 'щитоносец должен получать 0.65× колющего урона');
   }
 
@@ -421,31 +456,45 @@ ok('наёмники: все 6 механик (drummer, shielder, priest, smoker
     const [cheap, exp, ban] = s.shops;
     s.step();
     const [smoker, dummy] = s.active;
-    smoker.x = 2.5; dummy.x = 4.5;
-    s.step();
-    assert.strictEqual(smoker.smoked, false, 'дым не должен срабатывать при x < 3.0');
-    assert.strictEqual(exp.smokeT, 0);
+    // Сначала убеждаемся, что при x = 2.5 (< atX = 3.0) дым ещё не срабатывает
+    const sPre = new C.Street(
+      [cheapRef, expRef, banRef],
+      [
+        { id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 1000, wallet: 7.5, from: 0 },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    sPre.step();
+    sPre.active[0].x = 2.5; sPre.active[1].x = 4.5;
+    sPre.step();
+    assert.strictEqual(sPre.active[0].smoked, false, 'дым не должен срабатывать при x < 3.0');
+    assert.strictEqual(sPre.shops[1].smokeT, 0);
 
-    smoker.x = 3.0; // порог atX = 3.0
+    // Теперь чистая проверка с порога atX = 3.0 (до первого выстрела башен)
+    smoker.x = 3.0; dummy.x = 4.5;
     const expDealt0 = exp.dealt, cheapDealt0 = cheap.dealt;
     s.step();
     assert.strictEqual(smoker.smoked, true);
     assert(Math.abs(exp.smokeT - (3.0 - 0.05)) < 1e-9, 'дым должен выключить самую дорогую стреляющую башню на 3 с');
     assert.strictEqual(ban.smokeT, 0, 'знамя не стреляет и не должно выключаться дымом');
     assert.strictEqual(cheap.smokeT, 0, 'дешёвая башня не должна выключаться');
-    assert.strictEqual(exp.dealt, expDealt0, 'выключенная башня не стреляет');
-    assert(cheap.dealt > cheapDealt0, 'другие башни продолжают стрелять');
+    assert.strictEqual(exp.fireSeq, 0, 'выключенная башня не должна стрелять');
+    assert.strictEqual(exp.dealt, expDealt0, 'выключенная башня не наносит урон');
+    assert.strictEqual(cheap.fireSeq, 1, 'другие башни продолжают стрелять');
 
     // Ждём оставшиеся 59 шагов (итого 60 * 0.05 = 3.0 с)
     for (let i = 0; i < 59; i++) {
-      const before = exp.dealt;
       s.step();
-      assert.strictEqual(exp.dealt, before, `башня должна молчать на шаге ${i + 2}`);
+      assert.strictEqual(exp.fireSeq, 0, `башня должна молчать на шаге ${i + 2}`);
+      assert.strictEqual(exp.dealt, expDealt0, `башня не должна наносить урон на шаге ${i + 2}`);
     }
+    assert(cheap.dealt > cheapDealt0, 'другие башни продолжают наносить урон');
     assert.strictEqual(exp.smokeT, 0, 'через 3 с smokeT должен обнулиться');
-    const beforeResume = exp.dealt;
     s.step();
-    assert(exp.dealt > beforeResume, 'после 3 с башня должна снова стрелять');
+    assert.strictEqual(exp.fireSeq, 1, 'после 3 с башня должна снова выстрелить');
+    for (let i = 0; i < 20 && s.projs.some(p => p.shop === exp); i++) s.step();
+    assert(exp.dealt > expDealt0, 'после 3 с выстрел башни должен нанести урон');
 
     // Вариант Б: срабатывание при смерти с x >= 1.0 (и отсутствие при x < 1.0)
     const sDie = new C.Street(
@@ -520,6 +569,15 @@ ok('наёмники: все 6 механик (drummer, shielder, priest, smoker
     plain.step(); warded.step();
     assert.strictEqual(warded.active[0].wardMul, C.BAL.buyers.commander.ward.dmgMul);
     assert.strictEqual(warded.active[0].wardMul, 0.72);
+    assert.strictEqual(plain.projs.length, 1);
+    assert.strictEqual(warded.projs.length, 1);
+    for (let i = 0; i < 20 && (plain.projs.length || warded.projs.length); i++) {
+      plain.step(); warded.step();
+    }
+    assert.strictEqual(plain.projs.length, 0);
+    assert.strictEqual(warded.projs.length, 0);
+    assert(plain.shops[0].dealt > 0, 'маг должен нанести урон снарядом');
+    assert(Math.abs(warded.shops[0].dealt / plain.shops[0].dealt - 0.72) < 1e-9, 'осадный командир должен снижать урон снаряда до 0.72×');
     const dPlain = (1000 - plain.active[0].left) - pBefore;
     const dWarded = (1000 - warded.active[0].left) - wBefore;
     assert(Math.abs(dWarded / dPlain - 0.72) < 1e-9, 'осадный командир должен снижать весь входящий урон соседу (вкл. горение) до 0.72×');
@@ -597,6 +655,151 @@ ok('бонус за чистую защиту в evening()', () => {
   assert.strictEqual(h1.cleanBonus, 0);
   assert.strictEqual(g.sides[1].coins - c1, h1.income);
   assert.strictEqual(g.sides[1].earnedTotal - e1, h1.income);
+});
+
+ok('урон от снаряда не наносится в полёте и приходит строго в тик попадания', () => {
+  // 1) crossbow: на тике вылета и всех промежуточных тиках полёта урона и hit нет; всё приходит ровно в тик прилёта
+  {
+    const s = new C.Street(
+      [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }],
+      [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null }],
+      0.05,
+    );
+    s.step(); // спавн вне дальности (x = 0)
+    const b = s.active[0];
+    b.x = 2.0; // dist = sqrt(2.5^2 + 1^2) ≈ 2.69, dur ≈ 0.168 с -> 3 промежуточных тика при dt=0.05
+    s.step(); // тик вылета
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].kind, 'bolt');
+    assert.strictEqual(b.left, b.desire);
+    assert.strictEqual(b.hit, false);
+    assert(b.inFlight > 0, 'ожидаемый урон должен резервироваться в inFlight');
+    assert.strictEqual(s.impacts.length, 0);
+
+    let flightTicks = 0;
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) {
+      s.step();
+      if (s.projs.length > 0) {
+        flightTicks++;
+        assert.strictEqual(b.left, b.desire, 'в полёте урон не должен наноситься');
+        assert.strictEqual(b.hit, false, 'в полёте hit должен оставаться false');
+        assert.strictEqual(s.impacts.length, 0);
+      }
+    }
+    assert(flightTicks >= 2, `ожидались промежуточные тики полёта, получено: ${flightTicks}`);
+    assert.strictEqual(s.projs.length, 0);
+    assert(b.left < b.desire, 'в тик прилёта урон должен быть нанесён');
+    assert.strictEqual(b.hit, true, 'в тик прилёта hit должен стать true');
+    assert.strictEqual(s.impacts.length, 1);
+    assert.strictEqual(s.impacts[0].kind, 'bolt');
+    assert.strictEqual(b.inFlight, 0, 'после прилёта inFlight должен обнулиться');
+  }
+
+  // 2) catapult (a2, burnAll + splash): в полёте нет урона/сплеша/горения; при прилёте всё в один тик
+  {
+    const s = new C.Street(
+      [{ type: 'catapult', up: 'a2', col: 4, side: 1, row: 1 }],
+      [
+        { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    s.step();
+    const [target, neighbor] = s.active;
+    target.x = 4.5;
+    neighbor.x = 3.8; // в радиусе сплеша a2 (1.15)
+    s.step(); // тик вылета
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].kind, 'rock');
+    assert.strictEqual(target.left, target.desire);
+    assert.strictEqual(neighbor.left, neighbor.desire);
+    assert.strictEqual(target.burnT, 0);
+    assert.strictEqual(neighbor.burnT, 0);
+    assert.strictEqual(s.impacts.length, 0);
+
+    let flightTicks = 0;
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) {
+      s.step();
+      if (s.projs.length > 0) {
+        flightTicks++;
+        assert.strictEqual(target.left, target.desire, 'в полёте основная цель не получает урон');
+        assert.strictEqual(neighbor.left, neighbor.desire, 'в полёте сосед не получает сплеш');
+        assert.strictEqual(target.burnT, 0, 'в полёте основная цель не горит');
+        assert.strictEqual(neighbor.burnT, 0, 'в полёте сосед не горит');
+        assert.strictEqual(s.impacts.length, 0);
+      }
+    }
+    assert(flightTicks >= 3, `ожидались промежуточные тики полёта камня, получено: ${flightTicks}`);
+    assert.strictEqual(s.projs.length, 0);
+    assert(target.left < target.desire, 'в тик прилёта основная цель получает урон');
+    assert(neighbor.left < neighbor.desire, 'в тик прилёта сосед получает сплеш');
+    assert(target.burnT > 0, 'в тик прилёта основная цель поджигается');
+    assert(neighbor.burnT > 0, 'в тик прилёта сосед поджигается (burnAll)');
+    assert.strictEqual(s.impacts.length, 1);
+    assert.strictEqual(s.impacts[0].kind, 'rock');
+    assert.strictEqual(target.inFlight, 0);
+  }
+
+  // 3) защита от оверкилла inFlight: 2 стрелка с 1 умирающим гоблином и 1 живым позади делят цели
+  {
+    const s = new C.Street(
+      [
+        { type: 'crossbow', up: false, col: 4, side: -1, row: 1 },
+        { type: 'crossbow', up: false, col: 4, side: 1, row: 1 },
+      ],
+      [
+        { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 0.5, wallet: 1.25, from: null },
+        { id: 1, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 1.25, from: null },
+      ],
+      0.05,
+    );
+    s.step();
+    const [front, back] = s.active;
+    front.x = 4.5;
+    back.x = 4.0;
+    s.step();
+    assert.strictEqual(s.projs.length, 2, 'оба стрелка должны выстрелить');
+    assert.strictEqual(s.projs[0].tg, front, 'первый стрелок бьёт переднего гоблина');
+    assert.strictEqual(s.projs[1].tg, back, 'второй стрелок не должен оверкиллить переднего гоблина');
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) s.step();
+    assert.strictEqual(s.projs.length, 0);
+    assert.strictEqual(front.state, 'satisfied');
+    assert(back.left < back.desire, 'задний гоблин должен получить второй болт');
+    assert.strictEqual(back.inFlight, 0);
+  }
+
+  // 4) сплеш catapult при гибели основной цели в полёте: взрыв всё равно срабатывает в hitX и задевает соседа
+  {
+    const s = new C.Street(
+      [{ type: 'catapult', up: false, col: 4, side: 1, row: 1 }],
+      [
+        { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 10, wallet: 3, from: null },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    s.step();
+    const [target, neighbor] = s.active;
+    target.x = 4.5;
+    neighbor.x = 3.8; // |3.8 - 4.5| = 0.7 <= splash.r (0.9)
+    s.step(); // вылет камня в hitX = 4.5
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].hitX, 4.5);
+    target.left = 0; // имитируем гибель основной цели во время полёта камня
+    s.step(); // цель уходит в satisfied, камень всё ещё летит
+    assert.strictEqual(target.state, 'satisfied');
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(neighbor.left, neighbor.desire);
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) s.step();
+    assert.strictEqual(s.projs.length, 0);
+    assert.strictEqual(s.impacts.length, 1);
+    assert.strictEqual(s.impacts[0].kind, 'rock');
+    assert.strictEqual(s.impacts[0].x, 4.5);
+    const cat = C.BAL.shops.catapult.base;
+    const wantSplash = cat.rate * C.FIRE_CD.catapult * cat.splash.k * C.vsArmor('siege', 'knight');
+    assert(Math.abs((neighbor.desire - neighbor.left) - wantSplash) < 1e-9, 'сплеш должен сработать в hitX и задеть соседа');
+  }
 });
 
 console.log(`\nвсе проверки пройдены: ${n}`);
