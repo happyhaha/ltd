@@ -57,9 +57,9 @@ const Balance = (function () {
       banner: { name: 'Знамя', atk: null, cost: 40, role: 'усиливает соседние башни',
         base: { rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, speed: 0 } },
         ups: { a: { name: 'Знамя ярости', cost: 40, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.55, speed: 0 }, what: '+55% урона соседям' },
-               b: { name: 'Знамя натиска', cost: 40, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, speed: 0.20 }, what: '+30% урона и +20% к скорости стрельбы соседям' },
+               b: { name: 'Знамя натиска', cost: 40, rate: 0, range: 0, aura: { r: 1.6, dmg: 0, speed: 0.50 }, what: '+50% к скорости стрельбы соседям' },
                a2: { name: 'Боевой штандарт', cost: 75, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.7, speed: 0 }, what: '+70% урона соседям' },
-               b2: { name: 'Штандарт натиска', cost: 75, rate: 0, range: 0, aura: { r: 1.9, dmg: 0.3, speed: 0.35 }, what: '+30% урона, +35% к скорости стрельбы, радиус больше' } } },
+               b2: { name: 'Штандарт натиска', cost: 75, rate: 0, range: 0, aura: { r: 1.9, dmg: 0, speed: 0.65 }, what: '+65% к скорости стрельбы, радиус больше' } } },
     },
     // desire = здоровье, wallet = награда; serve/drain/penalty — бой с Королём (см. tick)
     buyers: {
