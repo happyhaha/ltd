@@ -1284,7 +1284,7 @@ const Render = (function () {
     if (!ico && (b.wardMul || 1) < 1) {
       ell(x, Y, r * 1.32, r * 1.32, null, 'rgba(245, 204, 72, 0.88)', Math.max(1.4, r * 0.1));
     }
-    if (t === 'berserk' && b.left < b.desire * 0.5) {
+    if (B.buyers[t].rage && b.left < b.desire * 0.5) {
       ell(x, Y, r * 1.46, r * 1.46, 'rgba(255, 58, 42, 0.24)', 'rgba(255, 96, 58, 0.78)', Math.max(1.3, r * 0.09));
     }
     if (t === 'drummer' && !ico) {
@@ -1341,7 +1341,7 @@ const Render = (function () {
       ell(x - r * 0.2, Y + r * 0.72, r * 0.11, r * 0.11, '#ffc83d');
       ell(x + r * 0.2, Y + r * 0.72, r * 0.11, r * 0.11, '#ffc83d');
     } else if (t === 'berserk') {
-      const rage = b.left < b.desire * 0.5;
+      const rage = B.buyers[t].rage && b.left < b.desire * 0.5;
       foot(-r * 0.38, r * 0.62); foot(r * 0.38, r * 0.62);
       // Простой топор справа (статичный)
       cx.strokeStyle = dk; cx.lineWidth = Math.max(2.6, r * 0.28);

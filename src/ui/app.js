@@ -177,11 +177,11 @@
   // ------------------------------------------------------------ нижняя панель
   const TAGTXT = { rest: 'передышка', peak: 'сильная', crowd: 'толпа!', boss: 'вожаки!' };
   const ABILITY_SHORT = {
-    wolf: 'быстрый', berserk: 'ярость', golem: 'не замедл.', boss: 'реген',
+    wolf: 'быстрый', golem: 'не замедл.', boss: 'реген',
     drummer: 'ускоряет', shielder: 'щит от стрел', priest: 'лечит', smoker: 'дым 3 с', raider: '×3 по Королю', commander: 'укрепляет',
   };
   const ABILITY_CLS = {
-    wolf: 'fast', berserk: 'rage', golem: 'unslow', boss: 'regen',
+    wolf: 'fast', golem: 'unslow', boss: 'regen',
     drummer: 'haste', shielder: 'shield', priest: 'heal', smoker: 'smoke', raider: 'raider', commander: 'ward',
   };
   function armorLabel(armorKey) {

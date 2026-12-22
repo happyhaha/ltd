@@ -67,10 +67,10 @@ const Balance = (function () {
       goblin:    { name: 'Гоблин',           plural: 'гоблинов',    armor: 'unarmored', desire: 3.0,  speed: 1.05, wallet: 1.25, serve: 0.85, drain: 0.42, penalty: 2 },
       wolf:      { name: 'Волк',             plural: 'волков',      armor: 'unarmored', desire: 3.0,  speed: 1.55, wallet: 1.5,  serve: 0.8,  drain: 0.45, penalty: 2, ability: 'очень быстрый' },
       warlock:   { name: 'Колдун',           plural: 'колдунов',    armor: 'unarmored', desire: 10.0, speed: 0.80, wallet: 6.5,  serve: 2.6,  drain: 1.5,  penalty: 7 },
-      berserk:   { name: 'Берсерк',          plural: 'берсерков',   armor: 'medium',    desire: 5.5,  speed: 0.95, wallet: 2.3,  serve: 1.1,  drain: 0.65, penalty: 3, rage: 1.55, ability: 'раненый бежит быстрее' },
+      berserk:   { name: 'Берсерк',          plural: 'берсерков',   armor: 'medium',    desire: 5.5,  speed: 0.95, wallet: 2.3,  serve: 1.1,  drain: 0.65, penalty: 3 },
       knight:    { name: 'Латник',           plural: 'латников',    armor: 'heavy',     desire: 7.0,  speed: 0.80, wallet: 2.8,  serve: 1.25, drain: 0.75, penalty: 3 },
       golem:     { name: 'Голем',            plural: 'големов',     armor: 'fort',      desire: 15.0, speed: 0.55, wallet: 13.0, serve: 4.2,  drain: 2.2,  penalty: 12, unslowable: true, ability: 'не замедляется' },
-      boss:      { name: 'Тролль-вожак',     plural: 'троллей',     armor: 'fort',      desire: 30.0, speed: 0.50, wallet: 42.0, serve: 5.2,  drain: 3.2,  penalty: 18, regen: 0.005, ability: 'восстанавливает здоровье' },
+      boss:      { name: 'Тролль-вожак',     plural: 'троллей',     armor: 'fort',      desire: 21.0, speed: 0.50, wallet: 42.0, serve: 5.2,  drain: 3.2,  penalty: 18, regen: 0.005, ability: 'восстанавливает здоровье' },
       // 6 уникальных наёмников
       drummer:   { name: 'Барабанщик',       plural: 'барабанщиков', armor: 'unarmored', mercOnly: true, desire: 6.0,  speed: 1.05, wallet: 4.0,  serve: 1.4, drain: 0.7, penalty: 3,  haste: { r: 1.8, mul: 1.32 }, ability: 'ускоряет волну вокруг' },
       shielder:  { name: 'Щитоносец',        plural: 'щитоносцев',   armor: 'heavy',     mercOnly: true, desire: 11.0, speed: 0.92, wallet: 6.5,  serve: 2.2, drain: 1.1, penalty: 5,  tauntPierce: { r: 2.2, dmgMul: 0.65 }, ability: 'идёт первым и закрывает волну от стрел' },
