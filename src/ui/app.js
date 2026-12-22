@@ -213,7 +213,7 @@
   }
   function shopLine(t, up, short) {
     const st = C.stats(t, up);
-    if (st.aura) return `аура: +${Math.round(st.aura.dmg * 100)}% урона${st.aura.range ? ', +' + st.aura.range + ' дальности' : ''}`;
+    if (st.aura) return `аура: +${Math.round(st.aura.dmg * 100)}% урона${st.aura.speed ? ', +' + Math.round(st.aura.speed * 100) + '% скорости стрельбы' : ''}`;
     return short ? `урон ${st.rate} · дальн. ${st.range}` : `${C.ATTACK[st.atk].name.toLowerCase()} · урон ${st.rate}/с · дальность ${st.range}`;
   }
   const atkDot = t => B.shops[t].atk ? `<i class="dot" style="background:${C.ATTACK[B.shops[t].atk].color}"></i>` : `<i class="dot" style="background:${Render.SC.banner}"></i>`;

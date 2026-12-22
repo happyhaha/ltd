@@ -98,16 +98,16 @@ const Core = (function () {
       this.dt = dt; this.L = BAL.street.length; this.t = 0;
       this.shops = shops.map(sh => {
         const st = stats(sh.type, sh.up), p = cellPos(sh.col, sh.row);
-        return { ref: sh, type: sh.type, st, x: p.x, lat: sh.side * p.d, d: p.d, rate: st.rate, range: st.range, dmgMul: 1, target: null, targets: [], dealt: 0, xin: 1, xout: -1,
+        return { ref: sh, type: sh.type, st, x: p.x, lat: sh.side * p.d, d: p.d, rate: st.rate, range: st.range, dmgMul: 1, speedMul: 1, target: null, targets: [], dealt: 0, xin: 1, xout: -1,
                  smokeT: 0, smokeAt: null, shotT: 0, shotN: 0, critAt: null,
                  cd: 0, fireSeq: 0, lastFireKind: null, lastTargets: [] };
       });
       // знамёна не складываются: на башню действует самое сильное знамя рядом
       for (const o of this.shops) {
         if (o.st.aura) continue;
-        let dmg = 0, rng = 0;
-        for (const a of this.shops) if (a.st.aura && Math.sqrt((a.x - o.x) * (a.x - o.x) + (a.lat - o.lat) * (a.lat - o.lat)) <= a.st.aura.r + EPS) { dmg = Math.max(dmg, a.st.aura.dmg); rng = Math.max(rng, a.st.aura.range); }
-        o.dmgMul += dmg; o.range += rng;
+        let dmg = 0, spd = 0;
+        for (const a of this.shops) if (a.st.aura && Math.sqrt((a.x - o.x) * (a.x - o.x) + (a.lat - o.lat) * (a.lat - o.lat)) <= a.st.aura.r + EPS) { dmg = Math.max(dmg, a.st.aura.dmg || 0); spd = Math.max(spd, a.st.aura.speed || 0); }
+        o.dmgMul += dmg; o.speedMul += spd;
       }
       for (const s of this.shops) if (s.rate > 0 && s.range > s.d) { const h = Math.sqrt(s.range * s.range - s.d * s.d); s.xin = s.x - h; s.xout = s.x + h; }
       this.pending = buyers.slice().sort((a, b) => a.spawn - b.spawn || a.id - b.id);
@@ -214,8 +214,9 @@ const Core = (function () {
         if (s.rate <= 0) continue;
         if (s.smokeT > 0) { s.smokeT = Math.max(0, s.smokeT - dt); if (s.smokeT <= EPS) s.smokeT = 0; continue; }
         s.cd = Math.max(0, s.cd - dt);
-        const fireCd = FIRE_CD[s.type] || 0.6;
-        const shotDmg = s.rate * s.dmgMul * fireCd;
+        const baseFireCd = FIRE_CD[s.type] || 0.6;
+        const fireCd = baseFireCd / (s.speedMul || 1);
+        const shotDmg = s.rate * s.dmgMul * baseFireCd;
         const inR = b => b.left > EPS && b.x >= s.xin && b.x <= s.xout;
         const st = s.st;
         if (st.aoe) { // бьёт всех в зоне
@@ -228,8 +229,8 @@ const Core = (function () {
             s.lastTargets = hitList.slice();
             for (const b of hitList) {
               this.hurt(s, b, shotDmg * this.hitMul(s, b));
-              if (st.slow) applySlow(b, st.slow, fireCd + 0.3);
-              if (st.brittle) applyBrittle(b, st.brittle, fireCd + 0.3);
+              if (st.slow) applySlow(b, st.slow, baseFireCd + 0.3);
+              if (st.brittle) applyBrittle(b, st.brittle, baseFireCd + 0.3);
             }
           }
           if (st.kb) { // молот правосудия: раз в несколько секунд отбрасывает всех назад (кроме вожаков)
@@ -291,7 +292,7 @@ const Core = (function () {
         tg.inFlight = (tg.inFlight || 0) + estDmg;
         const br = (s.ref.up || '')[0] || null;
         s.lastFireKind = kind; s.lastTargets = [tg];
-        this.projs.push({ id: ++this.projId, shop: s, kind, tg, hitX: tg.x, t: 0, dur, shotDmg, estDmg, isCrit, br, splashR: st.splash ? st.splash.r : 0, fireCd });
+        this.projs.push({ id: ++this.projId, shop: s, kind, tg, hitX: tg.x, t: 0, dur, shotDmg, estDmg, isCrit, br, splashR: st.splash ? st.splash.r : 0, fireCd: baseFireCd });
       }
       for (const b of act) if (b.burnT > 0 && b.left > EPS) {
         const bdmg = b.burnDps * vsArmor('siege', b.type) * dt * (1 + (b.brittle || 0)) * (b.wardMul || 1);

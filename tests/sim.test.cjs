@@ -44,6 +44,29 @@ ok('урон зависит от брони, знамя усиливает со�
   assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по тяжёлой броне сильнее стрелка');
   const withBanner = new C.Street(archer.concat([{ type: 'banner', up: false, col: 5, side: 1, row: 1 }]), W(), 0.05);
   assert(Math.abs(withBanner.shops[0].dmgMul - (1 + C.BAL.shops.banner.base.aura.dmg)) < 1e-9);
+  assert(Math.abs(withBanner.shops[0].speedMul - 1) < 1e-9);
+
+  // Ветка b / b2 знамени: ускорение стрельбы увеличивает fireSeq и общий урон, не снижая урон одного выстрела
+  const dummy = () => [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 10000, wallet: 3, from: null }];
+  for (const br of ['b', 'b2']) {
+    const aura = C.BAL.shops.banner.ups[br].aura;
+    const plainS = new C.Street([{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }], dummy(), 0.05);
+    const hasteS = new C.Street([
+      { type: 'crossbow', up: false, col: 4, side: 1, row: 1 },
+      { type: 'banner', up: br, col: 5, side: 1, row: 1 },
+    ], dummy(), 0.05);
+    assert(Math.abs(hasteS.shops[0].speedMul - (1 + aura.speed)) < 1e-9, `banner.${br}: speedMul`);
+    assert(Math.abs(hasteS.shops[0].dmgMul - (1 + aura.dmg)) < 1e-9, `banner.${br}: dmgMul`);
+    plainS.step(); hasteS.step();
+    plainS.active[0].x = hasteS.active[0].x = 4.5;
+    for (let i = 0; i < 60; i++) { plainS.step(); hasteS.step(); }
+    assert(hasteS.shops[0].fireSeq > plainS.shops[0].fireSeq, `banner.${br}: больше выстрелов за 3 с`);
+    assert(hasteS.shops[0].dealt > plainS.shops[0].dealt, `banner.${br}: больше урона за 3 с`);
+    const baseShot = C.BAL.shops.crossbow.base.rate * C.FIRE_CD.crossbow;
+    const hasteShot = plainS.shops[0].st.rate * hasteS.shops[0].dmgMul * C.FIRE_CD.crossbow;
+    assert(hasteS.projs.every(p => Math.abs(p.shotDmg - hasteShot) < 1e-9) || hasteS.shops[0].dealt / hasteS.shops[0].fireSeq >= baseShot * C.vsArmor('pierce', 'knight') * 0.9,
+      `banner.${br}: урон одного выстрела не падает`);
+  }
 });
 
 ok('матч бот против бота всегда заканчивается', () => {
