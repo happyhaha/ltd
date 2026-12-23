@@ -122,7 +122,7 @@ const Balance = (function () {
       upgrades: {
         reception: { name: 'Меч короля', what: 'Король быстрее добивает прорвавшихся', bonus: 1, costs: [3, 5, 8], values: [1, 1.4, 1.9, 2.5] },
         authority: { name: 'Стены',      what: '+8 к здоровью Короля и его максимуму', bonus: 1, costs: [3, 5, 8], values: [0, 8, 16, 24] },
-        heralds:   { name: 'Лекари',     what: 'Каждый вечер лечат Короля',            bonus: 1, costs: [3, 5, 8], values: [0, 1, 2, 3] },
+        heralds:   { name: 'Лекари',     what: 'Каждый вечер лечат Короля (+10 за уровень)', bonus: 1, costs: [3, 5, 8], values: [0, 10, 20, 30] },
       },
     },
   };
