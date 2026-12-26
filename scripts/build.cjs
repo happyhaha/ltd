@@ -129,7 +129,16 @@ const tpl = read('src/ui/template.html');
 const css = read('src/ui/styles.css');
 const peer = fs.readFileSync(require.resolve('peerjs/dist/peerjs.min.js'), 'utf8').replace(/\/\/# sourceMappingURL=.*$/m, '');
 const rawLtd = JSON.parse(read('src/data/ltd-raw.json'));
-const ltdCode = 'const LTD_DATA = ' + JSON.stringify(compactLtdData(rawLtd)) + ';';
+const iconsMeta = JSON.parse(read('src/assets/wc3-icons.json'));
+const iconsWebpB64 = fs.readFileSync(path.join(root, 'src/assets/wc3-icons.webp')).toString('base64');
+const iconsCode = 'const WC3_ICONS = ' + JSON.stringify({
+  tile: iconsMeta.tile,
+  cols: iconsMeta.cols,
+  rows: iconsMeta.rows,
+  map: iconsMeta.map,
+  src: 'data:image/webp;base64,' + iconsWebpB64,
+}) + ';';
+const ltdCode = 'const LTD_DATA = ' + JSON.stringify(compactLtdData(rawLtd)) + ';' + iconsCode;
 const balance = read('src/data/balance.js');
 const core = read('src/core.js');
 const sfx = read('src/ui/sfx.js');

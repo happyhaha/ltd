@@ -7,6 +7,15 @@ const Render = (function () {
   const C = Core;
   const G = C.GRID;
 
+  const ICONS = typeof WC3_ICONS !== 'undefined' ? WC3_ICONS : null;
+  let atlasImg = null;
+  let atlasReady = false;
+  if (ICONS && ICONS.src && typeof Image !== 'undefined') {
+    atlasImg = new Image();
+    atlasImg.onload = () => { atlasReady = true; };
+    atlasImg.src = ICONS.src;
+  }
+
   if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.roundRect) {
     CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h) { this.rect(x, y, w, h); };
   }
@@ -249,6 +258,19 @@ const Render = (function () {
     const st = entity.stats || {};
     const atkCol = (C.ATTACK[st.attackType] && C.ATTACK[st.attackType].color) || '#888';
     const armCol = (C.ARMOR[st.armorType] && C.ARMOR[st.armorType].color) || '#666';
+    const iconKey = entity.id || entity.unitId;
+    const idx = ICONS && ICONS.map && iconKey != null ? ICONS.map[iconKey] : undefined;
+    if (idx != null) {
+      const cols = ICONS.cols;
+      const rows = ICONS.rows;
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const px = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+      const py = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+      return `<span class="ubadge-img${isMerc ? ' merc' : ''}" style="width:${s}px;height:${s}px;border-color:${isMerc ? '#d49a17' : armCol}">` +
+        `<i style="background-image:url(${ICONS.src});background-size:${cols * 100}% ${rows * 100}%;background-position:${px}% ${py}%"></i>` +
+        `<em style="background:${atkCol}"></em></span>`;
+    }
     const fill = isMerc ? '#9c5b14' : unitFillColor(entity.id, 0, 'fighter', st.attackType, entity.raceId);
     const role = unitRole(entity.skill, entity.id);
     const glyphSvg = role === 'heal'
@@ -587,10 +609,26 @@ const Render = (function () {
           cx.strokeRect(px + 1, py + 1, cs - 2, cs - 2);
           drawRangeAndAura(R, f, cxu, cyu, sc, true);
           cx.globalAlpha = 0.65;
-          cx.beginPath();
-          cx.arc(cxu, cyu, Math.max(5, f.radius * sc), 0, Math.PI * 2);
-          cx.fillStyle = unitFillColor(f.id, 0, 'fighter', f.stats.attackType, f.raceId);
-          cx.fill();
+          const gr = Math.max(5, f.radius * sc);
+          const gIdx = ICONS && ICONS.map ? ICONS.map[f.id] : undefined;
+          if (atlasReady && gIdx != null) {
+            const tile = ICONS.tile;
+            const col = gIdx % ICONS.cols;
+            const row = Math.floor(gIdx / ICONS.cols);
+            cx.save();
+            cx.beginPath();
+            cx.arc(cxu, cyu, gr, 0, Math.PI * 2);
+            cx.clip();
+            cx.drawImage(atlasImg, col * tile, row * tile, tile, tile, cxu - gr, cyu - gr, gr * 2, gr * 2);
+            cx.restore();
+            cx.beginPath();
+            cx.arc(cxu, cyu, gr, 0, Math.PI * 2);
+          } else {
+            cx.beginPath();
+            cx.arc(cxu, cyu, gr, 0, Math.PI * 2);
+            cx.fillStyle = unitFillColor(f.id, 0, 'fighter', f.stats.attackType, f.raceId);
+            cx.fill();
+          }
           cx.strokeStyle = '#fff6dc';
           cx.lineWidth = 1.5;
           cx.stroke();
@@ -653,93 +691,139 @@ const Render = (function () {
       cx.restore();
     }
 
-    cx.beginPath();
-    cx.arc(px, by, pr, 0, Math.PI * 2);
-    cx.fillStyle = u.hitT > 0 ? '#fff6dc' : fill;
-    cx.fill();
-    cx.lineWidth = Math.max(1.2, u.isBoss || u.kind === 'king' ? 2.6 : u.fromMerc ? 2.2 : u.kind === 'summon' ? 1.4 : 1.8);
-    cx.strokeStyle = u.fromMerc ? '#ffd14a' : (u.isBoss ? '#ff6eff' : u.kind === 'summon' ? '#a6f2ff' : armCol);
-    cx.stroke();
+    const iconKey = (u.kind === 'king' || u.typeId === 'king')
+      ? 'king'
+      : (u.typeId && u.typeId.startsWith('sum_') ? u.typeId.slice(4) : u.typeId);
+    const atlasIdx = atlasReady && ICONS && ICONS.map && iconKey != null ? ICONS.map[iconKey] : undefined;
 
-    // Значок роли
-    cx.save();
-    cx.fillStyle = 'rgba(255, 248, 228, 0.92)';
-    cx.strokeStyle = '#1f1710';
-    cx.lineWidth = Math.max(0.6, pr * 0.08);
-    if (u.kind === 'king') {
-      const k = pr * 0.56;
+    if (atlasIdx != null) {
+      if (!R.zoomed) {
+        cx.save();
+        cx.beginPath();
+        cx.arc(px, by, pr + 2.4, 0, Math.PI * 2);
+        cx.fillStyle = u.team === 0 ? 'rgba(92, 168, 255, 0.34)' : 'rgba(235, 82, 70, 0.34)';
+        cx.fill();
+        cx.restore();
+      }
+      const tile = ICONS.tile;
+      const col = atlasIdx % ICONS.cols;
+      const row = Math.floor(atlasIdx / ICONS.cols);
+      cx.save();
       cx.beginPath();
-      cx.moveTo(px - k, by + k * 0.55);
-      cx.lineTo(px - k * 1.05, by - k * 0.45);
-      cx.lineTo(px - k * 0.35, by + k * 0.05);
-      cx.lineTo(px, by - k * 0.72);
-      cx.lineTo(px + k * 0.35, by + k * 0.05);
-      cx.lineTo(px + k * 1.05, by - k * 0.45);
-      cx.lineTo(px + k, by + k * 0.55);
-      cx.closePath();
-      cx.fillStyle = '#fff1a6';
-      cx.fill();
+      cx.arc(px, by, pr, 0, Math.PI * 2);
+      cx.clip();
+      cx.drawImage(atlasImg, col * tile, row * tile, tile, tile, px - pr, by - pr, pr * 2, pr * 2);
+      if (u.kind === 'summon') {
+        cx.fillStyle = 'rgba(110, 225, 255, 0.2)';
+        cx.fillRect(px - pr, by - pr, pr * 2, pr * 2);
+      }
+      if (u.hitT > 0) {
+        cx.fillStyle = 'rgba(255, 246, 220, 0.52)';
+        cx.fillRect(px - pr, by - pr, pr * 2, pr * 2);
+      }
+      cx.restore();
+      cx.beginPath();
+      cx.arc(px, by, pr, 0, Math.PI * 2);
+      cx.lineWidth = u.isBoss || u.kind === 'king' ? 2.8 : u.fromMerc ? 2.4 : 2.2;
+      cx.strokeStyle = u.fromMerc
+        ? '#ffd14a'
+        : u.isBoss
+          ? '#ff6eff'
+          : u.kind === 'king'
+            ? '#ffe169'
+            : u.team === 1
+              ? '#e85046'
+              : armCol;
       cx.stroke();
-    } else if (u.isBoss) {
-      cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
-      cx.textAlign = 'center';
-      cx.textBaseline = 'middle';
-      cx.fillText('♛', px, by + 0.5);
-    } else if (role === 'heal') {
-      cx.font = `700 ${Math.max(9, Math.round(pr * 1.35))}px system-ui,sans-serif`;
-      cx.textAlign = 'center';
-      cx.textBaseline = 'middle';
-      cx.fillStyle = '#e8ffe6';
-      cx.fillText('+', px, by + 0.5);
-    } else if (role === 'summon') {
-      cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
-      cx.textAlign = 'center';
-      cx.textBaseline = 'middle';
-      cx.fillStyle = '#f7e6ff';
-      cx.fillText('✦', px, by + 0.5);
-    } else if (role === 'mine') {
-      cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
-      cx.textAlign = 'center';
-      cx.textBaseline = 'middle';
-      cx.fillStyle = '#ffe6a8';
-      cx.fillText('✹', px, by + 0.5);
-    } else if (isAura) {
-      cx.font = `700 ${Math.max(7, Math.round(pr * 1.1))}px system-ui,sans-serif`;
-      cx.textAlign = 'center';
-      cx.textBaseline = 'middle';
-      cx.fillText('★', px, by + 0.5);
-    } else if (u.isFlying) {
-      const k = pr * 0.55;
-      cx.beginPath();
-      cx.moveTo(px, by - k * 0.8);
-      cx.lineTo(px + k * 0.9, by + k * 0.55);
-      cx.lineTo(px, by + k * 0.15);
-      cx.lineTo(px - k * 0.9, by + k * 0.55);
-      cx.closePath();
-      cx.fill();
-    } else if (u.isRanged) {
-      cx.beginPath();
-      cx.arc(px, by, pr * 0.36, 0, Math.PI * 2);
-      cx.strokeStyle = '#fff7e2';
-      cx.lineWidth = Math.max(1, pr * 0.16);
-      cx.stroke();
-      cx.beginPath();
-      cx.arc(px, by, Math.max(1.2, pr * 0.15), 0, Math.PI * 2);
-      cx.fillStyle = atkCol;
-      cx.fill();
     } else {
-      const k = pr * 0.45;
       cx.beginPath();
-      cx.moveTo(px, by - k * 0.95);
-      cx.lineTo(px + k * 0.85, by - k * 0.55);
-      cx.lineTo(px + k * 0.72, by + k * 0.3);
-      cx.lineTo(px, by + k);
-      cx.lineTo(px - k * 0.72, by + k * 0.3);
-      cx.lineTo(px - k * 0.85, by - k * 0.55);
-      cx.closePath();
+      cx.arc(px, by, pr, 0, Math.PI * 2);
+      cx.fillStyle = u.hitT > 0 ? '#fff6dc' : fill;
       cx.fill();
+      cx.lineWidth = Math.max(1.2, u.isBoss || u.kind === 'king' ? 2.6 : u.fromMerc ? 2.2 : u.kind === 'summon' ? 1.4 : 1.8);
+      cx.strokeStyle = u.fromMerc ? '#ffd14a' : (u.isBoss ? '#ff6eff' : u.kind === 'summon' ? '#a6f2ff' : armCol);
+      cx.stroke();
+
+      // Значок роли (фолбэк до загрузки атласа)
+      cx.save();
+      cx.fillStyle = 'rgba(255, 248, 228, 0.92)';
+      cx.strokeStyle = '#1f1710';
+      cx.lineWidth = Math.max(0.6, pr * 0.08);
+      if (u.kind === 'king') {
+        const k = pr * 0.56;
+        cx.beginPath();
+        cx.moveTo(px - k, by + k * 0.55);
+        cx.lineTo(px - k * 1.05, by - k * 0.45);
+        cx.lineTo(px - k * 0.35, by + k * 0.05);
+        cx.lineTo(px, by - k * 0.72);
+        cx.lineTo(px + k * 0.35, by + k * 0.05);
+        cx.lineTo(px + k * 1.05, by - k * 0.45);
+        cx.lineTo(px + k, by + k * 0.55);
+        cx.closePath();
+        cx.fillStyle = '#fff1a6';
+        cx.fill();
+        cx.stroke();
+      } else if (u.isBoss) {
+        cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
+        cx.textAlign = 'center';
+        cx.textBaseline = 'middle';
+        cx.fillText('♛', px, by + 0.5);
+      } else if (role === 'heal') {
+        cx.font = `700 ${Math.max(9, Math.round(pr * 1.35))}px system-ui,sans-serif`;
+        cx.textAlign = 'center';
+        cx.textBaseline = 'middle';
+        cx.fillStyle = '#e8ffe6';
+        cx.fillText('+', px, by + 0.5);
+      } else if (role === 'summon') {
+        cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
+        cx.textAlign = 'center';
+        cx.textBaseline = 'middle';
+        cx.fillStyle = '#f7e6ff';
+        cx.fillText('✦', px, by + 0.5);
+      } else if (role === 'mine') {
+        cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
+        cx.textAlign = 'center';
+        cx.textBaseline = 'middle';
+        cx.fillStyle = '#ffe6a8';
+        cx.fillText('✹', px, by + 0.5);
+      } else if (isAura) {
+        cx.font = `700 ${Math.max(7, Math.round(pr * 1.1))}px system-ui,sans-serif`;
+        cx.textAlign = 'center';
+        cx.textBaseline = 'middle';
+        cx.fillText('★', px, by + 0.5);
+      } else if (u.isFlying) {
+        const k = pr * 0.55;
+        cx.beginPath();
+        cx.moveTo(px, by - k * 0.8);
+        cx.lineTo(px + k * 0.9, by + k * 0.55);
+        cx.lineTo(px, by + k * 0.15);
+        cx.lineTo(px - k * 0.9, by + k * 0.55);
+        cx.closePath();
+        cx.fill();
+      } else if (u.isRanged) {
+        cx.beginPath();
+        cx.arc(px, by, pr * 0.36, 0, Math.PI * 2);
+        cx.strokeStyle = '#fff7e2';
+        cx.lineWidth = Math.max(1, pr * 0.16);
+        cx.stroke();
+        cx.beginPath();
+        cx.arc(px, by, Math.max(1.2, pr * 0.15), 0, Math.PI * 2);
+        cx.fillStyle = atkCol;
+        cx.fill();
+      } else {
+        const k = pr * 0.45;
+        cx.beginPath();
+        cx.moveTo(px, by - k * 0.95);
+        cx.lineTo(px + k * 0.85, by - k * 0.55);
+        cx.lineTo(px + k * 0.72, by + k * 0.3);
+        cx.lineTo(px, by + k);
+        cx.lineTo(px - k * 0.72, by + k * 0.3);
+        cx.lineTo(px - k * 0.85, by - k * 0.55);
+        cx.closePath();
+        cx.fill();
+      }
+      cx.restore();
     }
-    cx.restore();
 
     // Подпись тира в приближенном режиме подготовки (легко различать базу и грейды)
     if (R.zoomed && u.tier && R.cell >= 34) {

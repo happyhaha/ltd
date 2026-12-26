@@ -264,6 +264,30 @@
     renderPanel();
   }
 
+  const BEST_ATK_VS_ARMOR = { light: 'pierce', medium: 'normal', heavy: 'magic', fortified: 'siege', unarmored: null, enchanted: null };
+  function opponentArmorProfile(game) {
+    const units = game && game.snap && game.snap[1] && game.snap[1].units;
+    if (!units || !units.length) return { hasUnits: false, mainArmor: null, bestAtk: null };
+    const weights = {};
+    for (const u of units) {
+      const f = C.FIGHTERS[u.typeId];
+      if (!f) continue;
+      const w = (f.cost.totalGold || f.cost.gold || 50) * (f.stats.range <= 200 ? 1.4 : 1);
+      const a = f.stats.armorType;
+      weights[a] = (weights[a] || 0) + w;
+    }
+    let mainArmor = null;
+    let bestW = -1;
+    for (const [arm, w] of Object.entries(weights)) {
+      if (w > bestW) { bestW = w; mainArmor = arm; }
+    }
+    return {
+      hasUnits: mainArmor != null,
+      mainArmor,
+      bestAtk: mainArmor ? (BEST_ATK_VS_ARMOR[mainArmor] || null) : null,
+    };
+  }
+
   function renderDrawer() {
     const D = $('drawer');
     const BG = $('drawerBg');
@@ -292,6 +316,12 @@
       meta = `${ICO.lumber}${fmt(me.lumber)} · +${me.income} дох.`;
       const counts = {};
       me.ordered.forEach(id => { counts[id] = (counts[id] || 0) + 1; });
+      const wNext = C.waveSummary(g.wave, g.scale);
+      const profile = opponentArmorProfile(g);
+      const BOSS_MERCS = ['h04T', 'h04V', 'h04Y', 'h05B'];
+      const hintTxt = profile.hasUnits && profile.bestAtk
+        ? `У соперника преобладает «${C.ARMOR[profile.mainArmor].name}» броня — эффективнее ${C.ATTACK[profile.bestAtk].name} атака.`
+        : 'Отправка наёмника сопернику навсегда увеличивает ваш доход золота за волну.';
       const renderGroup = (label, items) =>
         `<div class="sec-lbl">${label}</div><div class="list">` +
         items.map(m => {
@@ -301,12 +331,19 @@
           const arm = C.ARMOR[s.armorType];
           const dis = !unlocked || me.lumber < m.lumberCost;
           const lockTxt = unlocked ? '' : ` · с волны ${m.unlockWave}`;
+          const mMult = profile.hasUnits ? C.typeMultiplier(s.attackType, profile.mainArmor) : 1;
+          let tag = '';
+          if (profile.hasUnits && mMult >= 1.2) {
+            tag = `<span class="mtag good">+${Math.round((mMult - 1) * 100)}% врагу</span>`;
+          } else if (wNext.isBoss && BOSS_MERCS.includes(m.id)) {
+            tag = `<span class="mtag boss">★ под босса</span>`;
+          }
           return `<div class="li ${unlocked ? '' : 'locked'}">${Render.unitBadge(m, 30, true)}` +
-            `<div class="tx"><b>${m.nameRu}${counts[m.id] ? ` ×${counts[m.id]}` : ''} <small style="display:inline;color:#2f7a2a">+${m.income} дох.</small></b>` +
+            `<div class="tx"><b>${m.nameRu}${counts[m.id] ? ` ×${counts[m.id]}` : ''} <small style="display:inline;color:#2f7a2a">+${m.income} дох.</small>${tag}</b>` +
             `<small>ХП ${s.hp} · ${s.damageMin}-${s.damageMax} <i class="dot" style="background:${atk.color}"></i>· ${arm.short}${m.abilityRu ? ' · ' + m.abilityRu : ''}${lockTxt}</small></div>` +
             `<button class="btn sm" data-merc="${m.id}" ${dis ? 'disabled' : ''}>${ICO.lumber}${m.lumberCost}</button></div>`;
         }).join('') + '</div>';
-      body = `<p class="hint" style="margin-top:0">Отправка наёмника сопернику навсегда увеличивает ваш доход золота за волну.</p>` +
+      body = `<p class="hint" style="margin-top:0">${hintTxt}</p>` +
         renderGroup('Базовые бараки', C.MERCS.filter(m => m.barracks === 'basic')) +
         renderGroup('Продвинутые бараки', C.MERCS.filter(m => m.barracks === 'advanced'));
     } else if (drawer === 'king') {
@@ -412,6 +449,33 @@
       `<span class="nw">ХП ${w.stats.hp}</span></span></div>`;
   }
 
+  function brushInfoHTML(f, wNext, me) {
+    const s = f.stats;
+    const atk = C.ATTACK[s.attackType];
+    const arm = C.ARMOR[s.armorType];
+    const raceTag = me.raceId === 'prophet' && C.RACE_BY_ID[f.raceId] ? ` · ${C.RACE_BY_ID[f.raceId].nameRu}` : '';
+    const mult = C.typeMultiplier(s.attackType, wNext.stats.armorType);
+    let multBadge = '';
+    if (mult >= 1.05) multBadge = `<span class="bi-mult good">+${Math.round((mult - 1) * 100)}%</span>`;
+    else if (mult <= 0.95) multBadge = `<span class="bi-mult bad">−${Math.round((1 - mult) * 100)}%</span>`;
+    const ups = f.upgradesTo.length
+      ? ' → ' + f.upgradesTo.map(tid => {
+          const nf = C.FIGHTERS[tid];
+          return nf ? `${nf.nameRu} ${nf.cost.gold}g` : '';
+        }).filter(Boolean).join(' / ')
+      : '';
+    const desc = (f.abilityRu || f.roleRu || '') + ups;
+    return `<div class="brush-info">` +
+      `<div class="bi-row">` +
+      `<span class="bi-name">T${f.tier} ${f.nameRu}${raceTag}</span>` +
+      `<span class="bi-stats">ХП ${s.hp} · ${s.damageMin}-${s.damageMax}<i class="dot" style="background:${atk.color}"></i>· ${arm.short} · д.${s.range}</span>` +
+      multBadge +
+      `<button type="button" class="bi-x" data-clear-brush="1" aria-label="Снять кисть">×</button>` +
+      `</div>` +
+      `<div class="bi-sub">${desc}</div>` +
+      `</div>`;
+  }
+
   function renderPanel() {
     const P = $('panel');
     if (!g) return;
@@ -451,7 +515,10 @@
     }
 
     const usedFood = C.foodUsed(me);
+    const wNext = C.waveSummary(g.wave, g.scale);
     const selectedUnit = sel ? C.unitAt(me, sel.col, sel.row) : null;
+    const brushFighter = !selectedUnit && brushId ? C.FIGHTERS[brushId] : null;
+    const headerBar = brushFighter ? brushInfoHTML(brushFighter, wNext, me) : waveMiniHTML(g.wave);
 
     let topBar = '';
     if (selectedUnit) {
@@ -488,9 +555,14 @@
         const cant = me.gold < f.cost.gold || usedFood + f.foodCost > me.foodCap;
         const active = brushId === fid;
         const shortName = f.nameRu.split(' ')[0];
+        const atkMult = C.typeMultiplier(f.stats.attackType, wNext.stats.armorType);
+        const cntTag = (atkMult >= 1.2 || (wNext.isAir && f.skill && f.skill.airCrit))
+          ? '<span class="cnt good">▲</span>'
+          : (atkMult <= 0.8 ? '<span class="cnt bad">▼</span>' : '');
         return `<button class="bcard ${cant ? 'cant' : ''}" data-brush="${fid}" aria-pressed="${active}">` +
           `<span class="tier">T${f.tier}</span>` +
           `<span class="food-pip">${f.foodCost}е</span>` +
+          cntTag +
           Render.unitBadge(f, 26, false) +
           `<span class="bname">${shortName}</span>` +
           `<span class="bcost">${ICO.gold}${f.cost.gold}</span></button>`;
@@ -505,7 +577,7 @@
       ? `<button class="dact reroll${rerollConfirm ? ' armed' : ''}" data-reroll="1" title="Перебросить 6 бойцов">${rerollConfirm ? 'Точно?' : `🎲 ${me.rerollsLeft}`}</button>`
       : '';
 
-    P.innerHTML = waveMiniHTML(g.wave) + topBar +
+    P.innerHTML = headerBar + topBar +
       `<div class="dock-actions${showReroll ? ' has-reroll' : ''}">` +
       rerollBtn +
       `<button class="dact" data-drawer="merc" aria-pressed="${drawer === 'merc'}">Наёмники${mercBdg}</button>` +
@@ -579,6 +651,7 @@
     rerollConfirm = false;
     if (d.drawer) { toggleDrawer(d.drawer); return; }
     if (d.clearSel) { sel = null; sellConfirmId = null; renderPanel(); return; }
+    if (d.clearBrush) { brushId = null; renderPanel(); return; }
     if (b.id === 'bGo') { beginDay(); return; }
 
     if (d.brush) {

@@ -639,4 +639,61 @@ ok('детерминизм и зеркальная симуляция P2P в р�
   }
 });
 
+// ---------------------------------------------------------------- 16. Умный бот-ИИ
+ok('умный бот: лечит Короля <45%, не берёт рабочих после прорыва, контрит броню наёмниками и детерминирован', () => {
+  // 1) Лечение Короля при просадке ниже 45% ХП
+  const gHeal = C.newGame(501, { scale: 1, race: 'mech' });
+  gHeal.sides[1].kingHp = gHeal.sides[1].kingMaxHp * 0.35;
+  const healsBefore = gHeal.sides[1].healsLeft;
+  C.botMorning(gHeal, 1, 'balanced');
+  assert.strictEqual(gHeal.sides[1].healsLeft, healsBefore - 1, 'бот должен вылечить Короля при <45% ХП');
+  assert(gHeal.sides[1].kingHp > gHeal.sides[1].kingMaxHp * 0.55);
+
+  // 2) После прорыва на прошлой волне бот не покупает рабочих
+  const gLeak = C.newGame(502, { scale: 1, race: 'mech' });
+  gLeak.wave = 3;
+  gLeak.sides[1].gold = 400;
+  gLeak.sides[1].wisps = 1;
+  gLeak.sides[1].history.push({ wave: 2, leaks: 2 });
+  C.botMorning(gLeak, 1, 'balanced');
+  assert.strictEqual(gLeak.sides[1].wisps, 1, 'после прорыва бот не тратит золото на рабочего');
+
+  // 3) Контр-броня при выборе наёмников по снимку армии соперника
+  const heavyFighter = Object.values(C.FIGHTERS).find(f => f.stats.armorType === 'heavy');
+  const fortFighter = Object.values(C.FIGHTERS).find(f => f.stats.armorType === 'fortified');
+  assert(heavyFighter && fortFighter, 'в базе есть бойцы с heavy и fortified бронёй');
+
+  const gHeavy = C.newGame(503, { scale: 1, race: 'mech' });
+  gHeavy.wave = 3;
+  gHeavy.sides[1].gold = 0;
+  gHeavy.sides[1].lumber = 100;
+  gHeavy.snap = [{ units: [{ typeId: heavyFighter.id }] }, { units: [] }];
+  C.botMorning(gHeavy, 1, 'balanced');
+  assert.strictEqual(gHeavy.sides[1].ordered[0], 'h04T', 'против heavy брони бот выбирает магию (Отшельник)');
+
+  const gFort = C.newGame(504, { scale: 1, race: 'mech' });
+  gFort.wave = 3;
+  gFort.sides[1].gold = 0;
+  gFort.sides[1].lumber = 200;
+  gFort.snap = [{ units: [{ typeId: fortFighter.id }] }, { units: [] }];
+  C.botMorning(gFort, 1, 'balanced');
+  assert.strictEqual(gFort.sides[1].ordered[0], 'h04Y', 'против fortified брони бот выбирает осаду (Катапульта)');
+
+  // 4) Детерминизм двух прогонов с одинаковым seed
+  const runA = C.newGame(8888, { scale: 1, race: 'mech' });
+  const runB = C.newGame(8888, { scale: 1, race: 'mech' });
+  for (let w = 1; w <= 4 && runA.phase !== 'over'; w++) {
+    C.botMorning(runA, 0, 'balanced'); C.botMorning(runA, 1, 'aggressive');
+    C.botMorning(runB, 0, 'balanced'); C.botMorning(runB, 1, 'aggressive');
+    C.startDay(runA); C.startDay(runB);
+    while (runA.phase === 'day') C.tick(runA);
+    while (runB.phase === 'day') C.tick(runB);
+    assert.strictEqual(runA.sides[0].kingHp, runB.sides[0].kingHp, `W${w} kingHp[0] детерминизм`);
+    assert.strictEqual(runA.sides[1].kingHp, runB.sides[1].kingHp, `W${w} kingHp[1] детерминизм`);
+    assert.strictEqual(runA.sides[0].gold, runB.sides[0].gold, `W${w} gold[0] детерминизм`);
+    assert.strictEqual(runA.sides[1].lumber, runB.sides[1].lumber, `W${w} lumber[1] детерминизм`);
+    if (runA.phase === 'evening') { C.nextMorning(runA); C.nextMorning(runB); }
+  }
+});
+
 console.log('\nвсе проверки симуляции Legion TD пройдены: ' + passed);

@@ -99,7 +99,21 @@ footer{background:#faf1de;border-top:1.5px solid #d7c099;border-radius:14px 14px
 .wtag.endless{background:#4f2136;color:#ffbfd9}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:2px;vertical-align:-1px;flex:none}
 .ubadge{flex:none;display:inline-block;vertical-align:middle}
+.ubadge-img{position:relative;display:inline-block;flex:none;border-radius:50%;border:2px solid #666;background:#1e1a14;box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.ubadge-img i{position:absolute;inset:0;border-radius:50%;background-repeat:no-repeat;display:block}
+.ubadge-img em{position:absolute;top:-2px;right:-2px;width:8px;height:8px;border-radius:50%;border:1.2px solid #1f1710;display:block}
 .nw{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}
+
+/* Компактное превью выбранной кисти (заменяет wave-mini перед постановкой) */
+.brush-info{font-size:10.5px;color:var(--soft);background:linear-gradient(180deg,#fff7e2,#f0e0be);border:1.5px solid #cfa349;border-radius:8px;padding:3px 6px;margin-bottom:5px;display:flex;flex-direction:column;gap:1px}
+.bi-row{display:flex;align-items:center;gap:4px;min-width:0;white-space:nowrap;overflow:hidden}
+.bi-name{color:var(--ink);font-size:11px;font-weight:700;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
+.bi-stats{font-size:10px;color:#4a3b2a;display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;margin-left:auto}
+.bi-mult{font-size:9.5px;font-weight:700;padding:0 4px;border-radius:999px;flex:none;line-height:1.35}
+.bi-mult.good{background:#d4f0d2;color:#1d6b18}
+.bi-mult.bad{background:#f9d6d3;color:#9e241b}
+.bi-x{width:18px;height:18px;border-radius:50%;background:#e4d2b0;border:1px solid #c4ab81;color:#3d2d1d;font-size:13px;line-height:1;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:2px}
+.bi-sub{font-size:9.5px;color:#6b4b12;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* 6 карточек бойцов (режим «кисти») */
 .brush-bar{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;min-height:66px}
@@ -108,12 +122,20 @@ footer{background:#faf1de;border-top:1.5px solid #d7c099;border-radius:14px 14px
 .bcard.cant{opacity:.52}
 .bcard .tier{position:absolute;top:2px;left:3px;font-size:9px;font-weight:700;color:#6e573e;line-height:1}
 .bcard .food-pip{position:absolute;top:2px;right:3px;font-size:9px;font-weight:700;color:#7a4e1e;line-height:1}
+.bcard .cnt{position:absolute;top:14px;left:2px;font-size:8.5px;font-weight:800;line-height:1;padding:1px 2px;border-radius:4px;pointer-events:none}
+.bcard .cnt.good{background:rgba(47,138,40,.16);color:#1f7a18}
+.bcard .cnt.bad{background:rgba(184,43,34,.15);color:#b02820}
 .bcard .bname{font-size:9.5px;font-weight:700;line-height:1.05;color:var(--ink);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bcard .bcost{font-size:10px;font-weight:700;line-height:1;color:#6e4f0c;display:inline-flex;align-items:center;gap:1px;font-variant-numeric:tabular-nums}
 .bcard .bcost .ico{width:10px;height:10px}
 @media (min-width:520px){
   .bcard .bname{font-size:11px}
   .bcard .bcost{font-size:11px}
+}
+@media (max-width:360px){
+  .bi-stats{font-size:9px;gap:2px}
+  .bi-name{font-size:10.5px}
+  .brush-info{padding:2px 5px}
 }
 
 /* Контекстная панель выбранного воина (заменяет 6 карточек без прыжка высоты) */
@@ -172,6 +194,9 @@ footer{background:#faf1de;border-top:1.5px solid #d7c099;border-radius:14px 14px
 .li .tx{flex:1;min-width:0}
 .li .tx b{display:block;font-size:12.5px;line-height:1.2}
 .li .tx small{color:var(--soft);font-size:11px;display:block;line-height:1.25}
+.mtag{display:inline-block;margin-left:4px;padding:1px 5px;border-radius:999px;font-size:9.5px;font-weight:700;vertical-align:1px;white-space:nowrap}
+.mtag.good{background:#d4f0d2;color:#1d6b18}
+.mtag.boss{background:#2a1d12;color:#f4c553}
 
 .btn{height:40px;min-width:44px;padding:0 12px;border-radius:10px;background:linear-gradient(180deg,#43301f,#2b1e12);border:1.5px solid #20150c;color:#f8eed9;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap}
 .btn.sm{height:36px;padding:0 9px;font-size:12px}

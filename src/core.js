@@ -2044,11 +2044,37 @@ const Core = (function () {
     return score;
   }
 
+  function dominantArmorFromUnits(units) {
+    if (!units || !units.length) return null;
+    const weights = {};
+    for (const u of units) {
+      const f = FIGHTERS[u.typeId];
+      if (!f) continue;
+      const w = (f.cost.totalGold || f.cost.gold || 50) * (f.stats.range <= 200 ? 1.4 : 1);
+      const a = f.stats.armorType;
+      weights[a] = (weights[a] || 0) + w;
+    }
+    let best = null;
+    let bestW = -1;
+    for (const [arm, w] of Object.entries(weights)) {
+      if (w > bestW) { bestW = w; best = arm; }
+    }
+    return best;
+  }
+
   function botMorning(g, si, style) {
     style = style || 'balanced';
     const s = g.sides[si];
     const cfg = scaleCfg(g.scale);
     const w = WAVES[clamp(g.wave - 1, 0, MAX_WAVES - 1)];
+    const wNext = g.wave < MAX_WAVES ? WAVES[g.wave] : null;
+    const lookNextW = wNext ? ((wNext.isAir || wNext.isBoss) ? 0.4 : 0.25) : 0;
+    const lookCurW = 1 - lookNextW;
+    const scoreLookAhead = f => {
+      const curSc = scoreFighterVsWave(f, w.stats, w.isAir);
+      if (!wNext) return curSc;
+      return curSc * lookCurW + scoreFighterVsWave(f, wNext.stats, wNext.isAir) * lookNextW;
+    };
 
     // 0. Если в режиме Пророк на 1-й волне нет дешёвого танка ближнего боя — перебрасываем 1 раз
     if (s.raceId === 'prophet' && g.wave === 1 && s.units.length === 0 && s.rerollsLeft > 0) {
@@ -2057,6 +2083,11 @@ const Core = (function () {
         return f && f.stats.range <= 200 && f.cost.gold <= 140 && !(f.skill && f.skill.mine);
       });
       if (!hasTank) act(g, si, { kind: 'reroll' });
+    }
+
+    // 0b. Экстренное лечение Короля при просадке ниже 45% ХП
+    if (s.healsLeft > 0 && s.kingHp < s.kingMaxHp * 0.45) {
+      act(g, si, { kind: 'kingHeal' });
     }
 
     // 1. Расширение еды (ферма), если почти упёрлись в лимит
@@ -2086,7 +2117,7 @@ const Core = (function () {
           const nxt = FIGHTERS[tid];
           const df = nxt.foodCost - cur.foodCost;
           if (nxt.cost.gold > s.gold || df > freeFood) continue;
-          const sc = scoreFighterVsWave(nxt, w.stats, w.isAir) * 1.18;
+          const sc = scoreLookAhead(nxt) * 1.18;
           if (sc > bestScore) {
             bestScore = sc;
             best = { kind: 'upgrade', id: u.id, targetId: tid };
@@ -2102,7 +2133,7 @@ const Core = (function () {
         const cell = pickCellFor(s, isFront);
         if (!cell) continue;
         const roleBonus = (wantTank === isFront) ? 1.25 : 0.9;
-        const sc = scoreFighterVsWave(f, w.stats, w.isAir) * roleBonus;
+        const sc = scoreLookAhead(f) * roleBonus;
         if (sc > bestScore) {
           bestScore = sc;
           best = { kind: 'build', typeId: tid, col: cell.col, row: cell.row };
@@ -2114,16 +2145,18 @@ const Core = (function () {
       if (!res.ok) break;
     }
 
-    // 3. Рабочие (Wisps) и грейды добычи дерева
+    // 3. Рабочие (Wisps) и грейды добычи дерева (при прорыве на прошлой волне — сначала оборона)
+    const lastWave = s.history.length ? s.history[s.history.length - 1] : null;
+    const leakedLast = !!(lastWave && lastWave.leaks > 0);
     const wispTarget = style === 'aggressive'
       ? (g.scale === 3 ? 8 : 6)
       : style === 'defensive'
         ? (g.scale === 3 ? 5 : 3)
         : (g.scale === 3 ? 6 : 4);
-    if (s.units.length >= 2 && s.wisps < wispTarget && s.gold >= ECONOMY.wispCost) {
+    if (!leakedLast && s.units.length >= 2 && s.wisps < wispTarget && s.gold >= ECONOMY.wispCost) {
       act(g, si, { kind: 'wisp' });
     }
-    if (s.lumberLv < ECONOMY.lumberUpgrades.length) {
+    if (!leakedLast && s.lumberLv < ECONOMY.lumberUpgrades.length) {
       const lu = ECONOMY.lumberUpgrades[s.lumberLv];
       if (s.wisps >= 2 && s.gold >= lu.goldCost + 40 && s.lumber >= lu.lumberCost + 20) {
         act(g, si, { kind: 'lumberUp' });
@@ -2139,17 +2172,29 @@ const Core = (function () {
       }
     }
 
-    // 5. Наёмники (отправляем за дерево, агрессивный копит на сильных перед боссом)
-    const saveForBoss = style === 'aggressive' && g.wave >= 6 && g.wave < 10 && s.lumber < 180;
-    const shouldSend = !saveForBoss && (g.wave >= 2 || style === 'aggressive');
+    // 5. Наёмники (контрброня соперника, ауры под босса, накопление дерева перед ключевыми волнами)
+    const aggSaveWaves = [4, 9, 12, 19];
+    const aggSaveLimit = g.scale === 3 ? 320 : 160;
+    const saveLumber =
+      (style === 'aggressive' && aggSaveWaves.includes(g.wave) && s.lumber < aggSaveLimit) ||
+      (style === 'balanced' && g.wave === 9 && s.lumber < 120);
+    const shouldSend = !saveLumber && (g.wave >= 2 || style === 'aggressive');
     if (shouldSend) {
+      const oppSnap = g.snap && g.snap[1 - si];
+      const oppArmor = dominantArmorFromUnits(oppSnap ? oppSnap.units : null);
+      const AURA_MERCS = ['h04T', 'h04V', 'h05B', 'h05A'];
+      const isBossSoon = w.isBoss || (wNext && wNext.isBoss);
+      const scoreMerc = m => {
+        let sc = m.income / Math.max(1, m.lumberCost);
+        if (oppArmor && typeMultiplier(m.stats.attackType, oppArmor) >= 1.2) sc *= 1.35;
+        if ((isBossSoon || g.wave >= 6) && AURA_MERCS.includes(m.id)) sc *= 1.25;
+        return sc;
+      };
       for (let k = 0; k < 2; k++) {
         const opts = MERCS.filter(m => mercUnlocked(m, g.wave) && m.lumberCost <= s.lumber);
         if (!opts.length) break;
-        opts.sort((a, b) => (style === 'aggressive' ? b.lumberCost - a.lumberCost : b.income / b.lumberCost - a.income / a.lumberCost));
-        const pick = style === 'aggressive'
-          ? opts[0]
-          : opts[Math.min(opts.length - 1, Math.floor(rand(g) * Math.min(3, opts.length)))];
+        opts.sort((a, b) => scoreMerc(b) - scoreMerc(a) || (b.lumberCost - a.lumberCost));
+        const pick = opts[0];
         if (!act(g, si, { kind: 'merc', id: pick.id }).ok) break;
         if (style === 'defensive') break;
       }
