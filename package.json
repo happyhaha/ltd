@@ -5,7 +5,8 @@
   "description": "Застава — дуэль башен для браузера (lane tower defense)",
   "scripts": {
     "build": "node scripts/build.cjs",
-    "test": "node tests/sim.test.cjs",
+    "test": "node tests/sim.test.cjs && node tests/ltd-data.test.cjs",
+    "extract:ltd": "node scripts/extract-ltd-data.cjs",
     "balance": "node scripts/balance.cjs",
     "docs": "node scripts/design.cjs",
     "strategies": "node scripts/strategies.cjs"
