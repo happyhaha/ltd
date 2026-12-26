@@ -396,4 +396,247 @@ ok('полные матчи бот-против-бота корректно ид
   assert.strictEqual(C.waveSummary(10, 3).count, 3);
 });
 
+// ---------------------------------------------------------------- 12. Режим Prophet и перебросы
+ok('режим Prophet: раздача T1–T6 без мин, переброс 6 новых бойцов, лимит и сохранение армии', () => {
+  const g = C.newGame(2026, { scale: 1, race: 'prophet' });
+  const s0 = g.sides[0];
+  const s1 = g.sides[1];
+  assert.strictEqual(s0.raceId, 'prophet');
+  assert.strictEqual(s0.rerollsLeft, C.PROPHET_CFG.rerollsMax);
+  assert.strictEqual(s0.palette.length, 6);
+  assert.strictEqual(s1.palette.length, 6);
+  assert.notDeepStrictEqual(s0.palette, s1.palette, 'у двух игроков разные стартовые наборы');
+
+  for (let t = 1; t <= 6; t++) {
+    const id = s0.palette[t - 1];
+    assert(C.PROPHET.pools['tier' + t].includes(id), `неверный боец ${id} в слоте T${t}`);
+    assert.notStrictEqual(id, 'h0A8', 'малая мина гоблина не должна выпадать в Prophet');
+    assert.strictEqual(C.FIGHTERS[id].isBase, true);
+  }
+
+  // Построим первого бойца из стартовой палитры
+  const builtId = s0.palette[0];
+  s0.gold = 500;
+  const br = C.act(g, 0, { kind: 'build', typeId: builtId, col: 0, row: 1 });
+  assert(br.ok, 'постройка базового бойца должна работать: ' + br.msg);
+  const placed = s0.units[0];
+
+  // Переброс 1: меняет все 6 слотов и сохраняет поставленного бойца
+  const prevPal = s0.palette.slice();
+  const r1 = C.act(g, 0, { kind: 'reroll' });
+  assert(r1.ok, 'первый переброс должен сработать');
+  assert.strictEqual(s0.rerollsLeft, C.PROPHET_CFG.rerollsMax - 1);
+  for (let t = 0; t < 6; t++) {
+    assert.notStrictEqual(s0.palette[t], prevPal[t], `слот T${t + 1} должен смениться после переброса`);
+  }
+  assert.strictEqual(s0.units.length, 1, 'поставленный боец остаётся на поле');
+  const upTarget = C.FIGHTERS[placed.typeId].upgradesTo[0];
+  if (upTarget) {
+    const ur = C.act(g, 0, { kind: 'upgrade', id: placed.id, targetId: upTarget });
+    assert(ur.ok, 'улучшение старого бойца после переброса должно работать: ' + ur.msg);
+  }
+
+  // Переброс 2 и отказ на 3-й попытке
+  assert(C.act(g, 0, { kind: 'reroll' }).ok);
+  assert.strictEqual(s0.rerollsLeft, 0);
+  assert.strictEqual(C.act(g, 0, { kind: 'reroll' }).ok, false, 'третий переброс должен быть запрещён');
+
+  // На обычной расе переброс запрещён
+  const gm = C.newGame(42, { scale: 1, race: 'mech' });
+  assert.strictEqual(C.act(gm, 0, { kind: 'reroll' }).ok, false, 'переброс недоступен вне Prophet');
+});
+
+// ---------------------------------------------------------------- 13. Способности остальных 13 рас
+ok('способности 13 рас: Ghost T3, мины, мульти-отскок, призывы, лечение, щит маны, стан, броня, уклон, вампиризм, мультивыстрел', () => {
+  // Ghost T3 (нулевая автоатака, урон только способностью)
+  for (const gid of ['h05R', 'h05U', 'h998']) {
+    const ar = new C.Arena([{ id: 1, typeId: gid, col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 77).run();
+    const u = ar.units.find(x => x.typeId === gid);
+    assert(u && u.dealt > 0 && ar.kills > 0, `${gid} должен наносить урон и убивать врагов способностью`);
+  }
+
+  // Goblin mines (Kaboom!)
+  for (const mid of ['h0A8', 'h0AU']) {
+    const ar = new C.Arena([{ id: 1, typeId: mid, col: 3, row: 0 }], 1, [], mkKing(), C.SCALES[1], 77);
+    const mine = ar.units.find(x => x.typeId === mid);
+    assert(mine && mine.immovable, `${mid} должен быть неподвижной миной`);
+    let sawSplash = false;
+    for (let i = 0; i < 400 && !ar.finished(); i++) {
+      ar.step();
+      if (ar.fx.some(f => f.kind === 'splash')) sawSplash = true;
+    }
+    assert(mine.dealt > 0 && sawSplash, `${mid} должен взорваться и нанести урон`);
+  }
+
+  // Multi-bounce (Royal Griffin h0A0, maxTargets=4)
+  {
+    const ar = new C.Arena([{ id: 1, typeId: 'h0A0', col: 3, row: 2 }], 1, [], mkKing(), C.SCALES[1], 11);
+    let chains = 0;
+    for (let i = 0; i < 120 && !ar.finished(); i++) {
+      ar.step();
+      chains += ar.fx.filter(f => f.kind === 'chain').length;
+    }
+    assert(chains > 0, 'Royal Griffin должен давать цепочку отскоков (chain FX)');
+  }
+
+  // Summoners & Mirage (h01V, h0BX, h0CQ, h08S)
+  for (const sid of ['h01V', 'h0BX', 'h0CQ', 'h08S']) {
+    const ar = new C.Arena([{ id: 1, typeId: sid, col: 3, row: 2 }], 2, [], mkKing(), C.SCALES[1], 55);
+    let sawSummon = false;
+    for (let i = 0; i < 160 && !ar.finished(); i++) {
+      ar.step();
+      if (ar.units.some(u => u.kind === 'summon')) { sawSummon = true; break; }
+    }
+    assert(sawSummon, `${sid} должен призывать боевого союзника`);
+  }
+
+  // Healers (Priest h09R, Yggdrasil h01M, Medicine Man h06O)
+  for (const hid of ['h09R', 'h01M', 'h06O']) {
+    const ar = new C.Arena([
+      { id: 1, typeId: 'h00Q', col: 3, row: 0 },
+      { id: 2, typeId: hid, col: 3, row: 3 },
+    ], 1, [], mkKing(), C.SCALES[1], 33);
+    const tank = ar.units.find(u => u.typeId === 'h00Q');
+    tank.hp = tank.maxHp * 0.4;
+    let sawHeal = false;
+    for (let i = 0; i < 120; i++) {
+      ar.step();
+      if (ar.fx.some(f => f.kind === 'heal')) { sawHeal = true; break; }
+    }
+    assert(sawHeal, `${hid} должен лечить раненого союзника`);
+  }
+
+  // Mana Shield (Seer of Darkness h04A, Meridian h060)
+  for (const msid of ['h04A', 'h060']) {
+    const ar = new C.Arena([{ id: 1, typeId: msid, col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 19);
+    const u = ar.units.find(x => x.typeId === msid);
+    const startMana = u.mana;
+    assert(startMana > 0, `${msid} должен стартовать с полной маной`);
+    const hpBefore = u.hp;
+    ar.applyHit(null, u, 100, 'chaos', false, null);
+    assert(u.mana < startMana, `${msid} должен тратить ману на щит`);
+    assert(hpBefore - u.hp < 25, `${msid} щит маны должен гасить основную часть урона`);
+  }
+
+  // Stun / Bash (Ogre Pulverizer h013, Thrall h0CC)
+  {
+    const ar = new C.Arena([{ id: 1, typeId: 'h0CC', col: 3, row: 1 }], 2, [], mkKing(), C.SCALES[1], 91);
+    let sawStun = false;
+    for (let i = 0; i < 120 && !ar.finished(); i++) {
+      ar.step();
+      if (ar.units.some(u => u.team === 1 && u.stunT > 0)) { sawStun = true; break; }
+    }
+    assert(sawStun, 'Thrall должен оглушать врага (Storm Bolt)');
+  }
+
+  // Armor break (Soul of Villain h05T, Ascendant h08Y)
+  for (const abid of ['h05T', 'h08Y']) {
+    const ar = new C.Arena([{ id: 1, typeId: abid, col: 3, row: 2 }], 2, [], mkKing(), C.SCALES[1], 29);
+    let sawBreak = false;
+    for (let i = 0; i < 120 && !ar.finished(); i++) {
+      ar.step();
+      if (ar.units.some(u => u.team === 1 && u.armorDebuffT > 0)) { sawBreak = true; break; }
+    }
+    assert(sawBreak, `${abid} должен снижать броню врага`);
+  }
+
+  // Evasion (Ancient Wandigoo h0BL, 50% dodge)
+  {
+    const ar = new C.Arena([{ id: 1, typeId: 'h0BL', col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 101);
+    const u = ar.units.find(x => x.typeId === 'h0BL');
+    let dodges = 0;
+    for (let i = 0; i < 60; i++) {
+      if (ar.applyHit(null, u, 10, 'chaos', false, null) === 0) dodges++;
+    }
+    assert(dodges > 10, `Ancient Wandigoo должен уклоняться (dodges=${dodges}/60)`);
+  }
+
+  // Lifesteal (Frenzy Ghoul h0CK, 15%)
+  {
+    const ar = new C.Arena([{ id: 1, typeId: 'h0CK', col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 44);
+    const gh = ar.units.find(x => x.typeId === 'h0CK');
+    gh.hp = 500;
+    const dummy = { id: 999, team: 1, kind: 'creep', alive: true, withdrawT: 0, armor: 0, armorType: 'unarmored', hp: 1000, maxHp: 1000, x: gh.x, y: gh.y - 40, r: 20, bounty: 0, leaked: false };
+    ar.applyHit(gh, dummy, 100, 'chaos', false, null);
+    assert(gh.hp > 510, 'Frenzy Ghoul должен восстанавливать ХП вампиризмом');
+  }
+
+  // Multishot (Elite Archer h09M)
+  {
+    const ar = new C.Arena([{ id: 1, typeId: 'h09M', col: 3, row: 3 }], 1, [], mkKing(), C.SCALES[1], 17);
+    let maxProjs = 0;
+    for (let i = 0; i < 120 && !ar.finished(); i++) {
+      ar.step();
+      if (ar.projs.length > maxProjs) maxProjs = ar.projs.length;
+    }
+    assert(maxProjs >= 2, `Elite Archer должен выпускать мультивыстрел (maxProjs=${maxProjs})`);
+  }
+});
+
+// ---------------------------------------------------------------- 14. Бот-против-бота по всем 14 расам + Prophet
+ok('бот-против-бота без ошибок на всех 14 расах (1×) и в режиме Prophet (1× и ×3)', () => {
+  const modes = C.RACES.map(r => r.id).concat(['prophet']);
+  for (const rid of modes) {
+    const g = C.newGame(500 + rid.length * 17, { scale: 1, race: rid });
+    for (let w = 1; w <= 5 && g.phase !== 'over'; w++) {
+      C.botMorning(g, 0, 'balanced');
+      C.botMorning(g, 1, 'aggressive');
+      C.startDay(g);
+      let ticks = 0;
+      while (g.phase === 'day' && ticks++ < 4000) C.tick(g);
+      assert(ticks < 4000, `${rid} W${w} не закончилась`);
+      assert(Number.isFinite(g.sides[0].gold) && Number.isFinite(g.sides[0].lumber), `${rid} NaN ресурсы`);
+      assert(Number.isFinite(g.sides[0].kingHp) && Number.isFinite(g.sides[1].kingHp), `${rid} NaN ХП Короля`);
+      if (g.phase === 'evening') C.nextMorning(g);
+    }
+  }
+  // Prophet в ×3
+  const g3 = C.newGame(909, { scale: 3, race: 'prophet' });
+  for (let w = 1; w <= 5 && g3.phase !== 'over'; w++) {
+    C.botMorning(g3, 0, 'balanced');
+    C.botMorning(g3, 1, 'defensive');
+    C.startDay(g3);
+    let ticks = 0;
+    while (g3.phase === 'day' && ticks++ < 4000) C.tick(g3);
+    assert(ticks < 4000 && Number.isFinite(g3.sides[0].kingHp));
+    if (g3.phase === 'evening') C.nextMorning(g3);
+  }
+});
+
+// ---------------------------------------------------------------- 15. P2P зеркальность в режиме Prophet
+ok('детерминизм и зеркальная симуляция P2P в режиме Prophet с перебросом', () => {
+  const host = C.newGame(12345, { scale: 1, race: 'prophet', isGuest: false });
+  const guest = C.newGame(12345, { scale: 1, race: 'prophet', isGuest: true });
+  assert.deepStrictEqual(host.sides[0].palette, guest.sides[1].palette, 'host.0 === guest.1');
+  assert.deepStrictEqual(host.sides[1].palette, guest.sides[0].palette, 'host.1 === guest.0');
+  assert.notDeepStrictEqual(host.sides[0].palette, host.sides[1].palette, 'разные роллы у сторон');
+
+  // Хозяин перебрасывает на 1-й волне
+  assert(C.act(host, 0, { kind: 'reroll' }).ok);
+
+  const cloneSide = s => JSON.parse(JSON.stringify({
+    raceId: s.raceId, palette: s.palette, rerollsLeft: s.rerollsLeft,
+    gold: s.gold, lumber: s.lumber, income: s.income,
+    foodCap: s.foodCap, wisps: s.wisps, lumberLv: s.lumberLv, farmLv: s.farmLv,
+    kingHp: s.kingHp, kingMaxHp: s.kingMaxHp, kingUpg: s.kingUpg, healsLeft: s.healsLeft,
+    earnedTotal: s.earnedTotal, sentTotal: s.sentTotal, nextId: s.nextId, ordered: s.ordered, units: s.units,
+  }));
+
+  for (let wave = 1; wave <= 4 && host.phase !== 'over'; wave++) {
+    C.botMorning(host, 0, 'balanced');
+    C.botMorning(host, 1, 'aggressive');
+    Object.assign(guest.sides[0], cloneSide(host.sides[1]));
+    Object.assign(guest.sides[1], cloneSide(host.sides[0]));
+    C.startDay(host);
+    C.startDay(guest);
+    while (host.phase === 'day') C.tick(host);
+    while (guest.phase === 'day') C.tick(guest);
+    assert.strictEqual(host.sides[0].kingHp, guest.sides[1].kingHp, `Prophet W${wave} kingHp mirror 0<->1`);
+    assert.strictEqual(host.sides[1].kingHp, guest.sides[0].kingHp, `Prophet W${wave} kingHp mirror 1<->0`);
+    assert.strictEqual(host.sides[0].gold, guest.sides[1].gold, `Prophet W${wave} gold mirror`);
+    assert.strictEqual(host.sides[0].lumber, guest.sides[1].lumber, `Prophet W${wave} lumber mirror`);
+    if (host.phase === 'evening') { C.nextMorning(host); C.nextMorning(guest); }
+  }
+});
+
 console.log('\nвсе проверки симуляции Legion TD пройдены: ' + passed);

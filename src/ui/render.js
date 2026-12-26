@@ -201,8 +201,34 @@ const Render = (function () {
     return { col, row };
   }
 
-  function unitFillColor(typeId, team, kind, atkType) {
+  const RACE_COLORS = {
+    mech:       '#4d82b8',
+    beast:      '#a86832',
+    shadow:     '#68438f',
+    nature:     '#3a8c45',
+    element:    '#2b8ca8',
+    ghost:      '#5b7382',
+    demi_human: '#a67b46',
+    marine:     '#227d91',
+    arctic:     '#4a9bc7',
+    elf:        '#38967c',
+    goblin:     '#a87c20',
+    paladin:    '#c9a238',
+    orc:        '#a63f2e',
+    undead:     '#5e4b70',
+  };
+
+  function unitRole(sk, typeId) {
+    if (sk && sk.mine) return 'mine';
+    if (sk && (sk.singleHeal || sk.aoeHeal || sk.chainHeal)) return 'heal';
+    if (sk && (sk.summon || sk.mirage)) return 'summon';
+    if ((sk && sk.aura) || typeId === 'h04V') return 'aura';
+    return null;
+  }
+
+  function unitFillColor(typeId, team, kind, atkType, raceId) {
     if (kind === 'king') return '#d4a017';
+    if (kind === 'summon') return '#5d9aa6';
     if (team === 0) {
       if (typeId === 'h00M' || typeId === 'h00T') return '#4d82b8'; // новобранец/ветеран
       if (typeId === 'h00O' || typeId === 'h00X') return '#2f966e'; // стрелок/зевс
@@ -211,6 +237,7 @@ const Render = (function () {
       if (typeId === 'h00N' || typeId === 'h00U') return '#6675bd'; // шторм/левиафан
       if (typeId === 'h00Q' || typeId === 'h00W') return '#5c6e7f'; // киборг/крогот
       if (typeId === 'h00S' || typeId === 'h00V') return '#8c4440'; // неотанк/машина
+      if (raceId && RACE_COLORS[raceId]) return RACE_COLORS[raceId];
       return (C.ATTACK[atkType] && C.ATTACK[atkType].color) || '#4b7eb3';
     }
     if (kind === 'merc') return '#b36b19';
@@ -222,15 +249,21 @@ const Render = (function () {
     const st = entity.stats || {};
     const atkCol = (C.ATTACK[st.attackType] && C.ATTACK[st.attackType].color) || '#888';
     const armCol = (C.ARMOR[st.armorType] && C.ARMOR[st.armorType].color) || '#666';
-    const fill = isMerc ? '#9c5b14' : unitFillColor(entity.id, 0, 'fighter', st.attackType);
-    const isAura = entity.id === 'h00P' || entity.id === 'h00Z' || entity.id === 'h04V';
-    const glyphSvg = isAura
-      ? `<text x="12" y="16" text-anchor="middle" font-size="11" font-weight="700" fill="#fff7e2" font-family="system-ui,sans-serif">★</text>`
-      : st.isFlying
-        ? `<path d="M12 6.5l5.5 9-5.5-2.5-5.5 2.5z" fill="#fff7e2" fill-opacity=".92"/>`
-        : st.range > 200
-          ? `<circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff7e2" stroke-width="2"/><circle cx="12" cy="12" r="1.6" fill="#fff7e2"/>`
-          : `<path d="M12 6l5 2v4c0 3.2-2.2 5.4-5 6.4-2.8-1-5-3.2-5-6.4V8l5-2z" fill="#fff7e2" fill-opacity=".92"/>`;
+    const fill = isMerc ? '#9c5b14' : unitFillColor(entity.id, 0, 'fighter', st.attackType, entity.raceId);
+    const role = unitRole(entity.skill, entity.id);
+    const glyphSvg = role === 'heal'
+      ? `<text x="12" y="16.2" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ffe6" font-family="system-ui,sans-serif">+</text>`
+      : role === 'summon'
+        ? `<text x="12" y="16" text-anchor="middle" font-size="11.5" font-weight="700" fill="#f7e6ff" font-family="system-ui,sans-serif">✦</text>`
+        : role === 'mine'
+          ? `<text x="12" y="16" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffe6a8" font-family="system-ui,sans-serif">✹</text>`
+          : role === 'aura'
+            ? `<text x="12" y="16" text-anchor="middle" font-size="11" font-weight="700" fill="#fff7e2" font-family="system-ui,sans-serif">★</text>`
+            : st.isFlying
+              ? `<path d="M12 6.5l5.5 9-5.5-2.5-5.5 2.5z" fill="#fff7e2" fill-opacity=".92"/>`
+              : st.range > 200
+                ? `<circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff7e2" stroke-width="2"/><circle cx="12" cy="12" r="1.6" fill="#fff7e2"/>`
+                : `<path d="M12 6l5 2v4c0 3.2-2.2 5.4-5 6.4-2.8-1-5-3.2-5-6.4V8l5-2z" fill="#fff7e2" fill-opacity=".92"/>`;
     return `<svg class="ubadge" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">` +
       `<circle cx="12" cy="12" r="10.5" fill="${fill}" stroke="${armCol}" stroke-width="2.4"/>` +
       `<circle cx="19" cy="5" r="3.4" fill="${atkCol}" stroke="#1f1710" stroke-width="1"/>` +
@@ -249,9 +282,10 @@ const Render = (function () {
     cx.setLineDash([4, 4]);
     cx.stroke();
 
-    if (f.id === 'h00P' || f.id === 'h00Z') {
+    if (f.skill && f.skill.aura) {
+      const ar = (f.skill.aura.r || 450) * sc;
       cx.beginPath();
-      cx.arc(cxu, cyu, 500 * sc, 0, Math.PI * 2);
+      cx.arc(cxu, cyu, ar, 0, Math.PI * 2);
       cx.fillStyle = 'rgba(240, 195, 50, 0.08)';
       cx.fill();
       cx.strokeStyle = 'rgba(245, 200, 66, 0.72)';
@@ -555,7 +589,7 @@ const Render = (function () {
           cx.globalAlpha = 0.65;
           cx.beginPath();
           cx.arc(cxu, cyu, Math.max(5, f.radius * sc), 0, Math.PI * 2);
-          cx.fillStyle = unitFillColor(f.id, 0, 'fighter', f.stats.attackType);
+          cx.fillStyle = unitFillColor(f.id, 0, 'fighter', f.stats.attackType, f.raceId);
           cx.fill();
           cx.strokeStyle = '#fff6dc';
           cx.lineWidth = 1.5;
@@ -574,11 +608,13 @@ const Render = (function () {
     const pr = Math.max(isLarge ? 8.5 : 4.5, u.r * sc * (R.zoomed ? 1.15 : R.battleFollow ? 1.06 : 1));
     const armCol = (C.ARMOR[u.armorType] && C.ARMOR[u.armorType].color) || '#666';
     const atkCol = (C.ATTACK[u.attackType] && C.ATTACK[u.attackType].color) || '#ccc';
-    const fill = unitFillColor(u.typeId, u.team, u.kind, u.attackType);
-    const isAura = u.typeId === 'h00P' || u.typeId === 'h00Z' || u.typeId === 'h04V';
+    const fill = unitFillColor(u.typeId, u.team, u.kind, u.attackType, u.raceId);
+    const role = unitRole(u.skill, u.typeId);
+    const isAura = role === 'aura';
 
     if (isAura && u.kind !== 'king' && !R.zoomed) {
-      const auraR = (u.typeId === 'h04V' ? 300 : 500) * sc;
+      const auraWorldR = (u.skill && u.skill.aura && u.skill.aura.r) || (u.typeId === 'h04V' ? 300 : 500);
+      const auraR = auraWorldR * sc;
       cx.save();
       cx.beginPath();
       cx.arc(px, py, auraR, 0, Math.PI * 2);
@@ -607,14 +643,22 @@ const Render = (function () {
       cx.lineWidth = 2;
       cx.stroke();
       cx.restore();
+    } else if (u.chillShieldT > 0 || (u.skill && u.skill.manaShield && u.mana > 20)) {
+      cx.save();
+      cx.beginPath();
+      cx.arc(px, by, pr * 1.24, 0, Math.PI * 2);
+      cx.strokeStyle = u.chillShieldT > 0 ? 'rgba(110, 215, 255, 0.78)' : 'rgba(165, 145, 255, 0.65)';
+      cx.lineWidth = 1.8;
+      cx.stroke();
+      cx.restore();
     }
 
     cx.beginPath();
     cx.arc(px, by, pr, 0, Math.PI * 2);
     cx.fillStyle = u.hitT > 0 ? '#fff6dc' : fill;
     cx.fill();
-    cx.lineWidth = Math.max(1.2, u.isBoss || u.kind === 'king' ? 2.6 : u.fromMerc ? 2.2 : 1.8);
-    cx.strokeStyle = u.fromMerc ? '#ffd14a' : (u.isBoss ? '#ff6eff' : armCol);
+    cx.lineWidth = Math.max(1.2, u.isBoss || u.kind === 'king' ? 2.6 : u.fromMerc ? 2.2 : u.kind === 'summon' ? 1.4 : 1.8);
+    cx.strokeStyle = u.fromMerc ? '#ffd14a' : (u.isBoss ? '#ff6eff' : u.kind === 'summon' ? '#a6f2ff' : armCol);
     cx.stroke();
 
     // Значок роли
@@ -641,6 +685,24 @@ const Render = (function () {
       cx.textAlign = 'center';
       cx.textBaseline = 'middle';
       cx.fillText('♛', px, by + 0.5);
+    } else if (role === 'heal') {
+      cx.font = `700 ${Math.max(9, Math.round(pr * 1.35))}px system-ui,sans-serif`;
+      cx.textAlign = 'center';
+      cx.textBaseline = 'middle';
+      cx.fillStyle = '#e8ffe6';
+      cx.fillText('+', px, by + 0.5);
+    } else if (role === 'summon') {
+      cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
+      cx.textAlign = 'center';
+      cx.textBaseline = 'middle';
+      cx.fillStyle = '#f7e6ff';
+      cx.fillText('✦', px, by + 0.5);
+    } else if (role === 'mine') {
+      cx.font = `700 ${Math.max(8, Math.round(pr * 1.15))}px system-ui,sans-serif`;
+      cx.textAlign = 'center';
+      cx.textBaseline = 'middle';
+      cx.fillStyle = '#ffe6a8';
+      cx.fillText('✹', px, by + 0.5);
     } else if (isAura) {
       cx.font = `700 ${Math.max(7, Math.round(pr * 1.1))}px system-ui,sans-serif`;
       cx.textAlign = 'center';
@@ -716,12 +778,21 @@ const Render = (function () {
           : (u.fromMerc ? '#f5b833' : (u.isBoss ? '#c860f5' : '#e0483f'));
         cx.fillRect(bx, hpY, bw * frac, bh);
 
-        if (u.maxMana > 0 && (u.typeId === 'h00X' || u.typeId === 'h11Y')) {
+        if (u.maxMana > 0 && (u.typeId === 'h00X' || u.typeId === 'h11Y' || (u.skill && (u.skill.manaShield || u.skill.manaBonus)))) {
           const mf = Math.max(0, Math.min(1, (u.mana || 0) / u.maxMana));
           cx.fillStyle = 'rgba(12, 12, 10, 0.75)';
           cx.fillRect(bx, hpY + bh + 0.5, bw, 1.5);
-          cx.fillStyle = u.typeId === 'h00X' ? '#58c9ff' : '#ff8c3a';
+          cx.fillStyle = u.typeId === 'h11Y' ? '#ff8c3a' : '#58c9ff';
           cx.fillRect(bx, hpY + bh + 0.5, bw * mf, 1.5);
+        }
+        if (u.stunT > 0) {
+          cx.save();
+          cx.font = `700 ${Math.max(9, Math.round(pr * 0.9))}px system-ui,sans-serif`;
+          cx.textAlign = 'center';
+          cx.textBaseline = 'bottom';
+          cx.fillStyle = '#ffe55c';
+          cx.fillText('✦', px, hpY - 1);
+          cx.restore();
         }
       }
     }
@@ -769,19 +840,19 @@ const Render = (function () {
         cx.moveTo(sx(R, f.x0), sy(R, f.y0));
         cx.lineTo(sx(R, f.x1), sy(R, f.y1));
         cx.stroke();
-      } else if (f.kind === 'lightning') {
+      } else if (f.kind === 'lightning' || f.kind === 'chain') {
         const a = Math.max(0, 1 - age / 0.28);
         if (a <= 0) continue;
         const x0 = sx(R, f.x0), y0 = sy(R, f.y0);
         const x1 = sx(R, f.x1), y1 = sy(R, f.y1);
-        cx.strokeStyle = `rgba(120, 224, 255, ${a})`;
-        cx.lineWidth = 2.4;
+        cx.strokeStyle = f.kind === 'chain' ? `rgba(128, 255, 192, ${a})` : `rgba(120, 224, 255, ${a})`;
+        cx.lineWidth = f.kind === 'chain' ? 2.0 : 2.4;
         cx.beginPath();
         cx.moveTo(x0, y0);
         cx.lineTo((x0 + x1) / 2 + 5, (y0 + y1) / 2 - 4);
         cx.lineTo(x1, y1);
         cx.stroke();
-      } else if (f.kind === 'splash' || f.kind === 'heal' || f.kind === 'withdraw') {
+      } else if (f.kind === 'splash' || f.kind === 'heal' || f.kind === 'withdraw' || f.kind === 'shield') {
         const dur = 0.35;
         const a = Math.max(0, 1 - age / dur);
         if (a <= 0) continue;
@@ -790,7 +861,9 @@ const Render = (function () {
           ? `rgba(110, 240, 120, ${a})`
           : f.kind === 'withdraw'
             ? `rgba(255, 224, 100, ${a})`
-            : `rgba(255, 130, 60, ${a})`;
+            : f.kind === 'shield'
+              ? `rgba(105, 225, 255, ${a})`
+              : `rgba(255, 130, 60, ${a})`;
         cx.lineWidth = 2;
         cx.beginPath();
         cx.arc(sx(R, f.x), sy(R, f.y), rad, 0, Math.PI * 2);
@@ -823,6 +896,8 @@ const Render = (function () {
         team: 0,
         kind: 'fighter',
         typeId: f.id,
+        raceId: f.raceId,
+        skill: f.skill,
         tier: f.tier,
         isBase: f.isBase,
         x: pos.x,
@@ -837,6 +912,8 @@ const Render = (function () {
         isBoss: false,
         fromMerc: false,
         withdrawT: 0,
+        chillShieldT: 0,
+        stunT: 0,
         hitT: 0,
         mana: 0,
         maxMana: 0,

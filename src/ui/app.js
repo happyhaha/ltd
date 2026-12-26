@@ -42,6 +42,7 @@
   let hoverCell = null;       // наведённая клетка (для призрака на ПК/стилусе)
   let drawer = null;          // null | 'merc' | 'king' | 'eco'
   let sellConfirmId = null;
+  let rerollConfirm = false;
   let speed = 1;
   let paused = false;
   let acc = 0;
@@ -49,10 +50,12 @@
   let shownPhase = null;
   let mode = 'bot';
   let gameScale = 1;
-  let gameRace = C.ENABLED_RACES[0];
+  let gameRace = 'prophet';
+  let menuPickRace = 'mech';
   let botStyle = 'balanced';
   let drawerState = { open: null, wave: null };
 
+  const modeLabel = rid => rid === 'prophet' ? 'Пророк' : (C.RACE_BY_ID[rid]?.nameRu || rid);
   const needsSellConfirm = u => u.builtWave !== g.wave || (u.spentWave === g.wave && u.spentAmount > C.FIGHTERS[u.typeId].cost.gold);
 
   function renderMuteBtn() {
@@ -80,14 +83,15 @@
       closeOv();
       hideWaveBanner();
       gameScale = cfg.scale === 3 ? 3 : 1;
-      gameRace = cfg.race || C.ENABLED_RACES[0];
-      g = C.newGame(codeToSeed(cfg.code), { scale: gameScale, race: gameRace });
-      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; shownPhase = null;
+      gameRace = cfg.race === 'prophet' || (cfg.race && C.RACE_BY_ID[cfg.race]) ? cfg.race : 'prophet';
+      if (gameRace !== 'prophet') menuPickRace = gameRace;
+      g = C.newGame(codeToSeed(cfg.code), { scale: gameScale, race: gameRace, isGuest: cfg.role === 'guest' });
+      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; rerollConfirm = false; shownPhase = null;
       view = 'mine'; autoSwitchedRival = false;
       onPhase();
       renderPanel();
       renderDrawer();
-      toast(`Соперник на месте (${C.scaleCfg(gameScale).label}). Готовьтесь к 1-й волне!`, false, 3200);
+      toast(`Соперник на месте (${modeLabel(gameRace)} · ${C.scaleCfg(gameScale).label}). Готовьтесь к 1-й волне!`, false, 3200);
     },
     onRenderPanel: () => { renderPanel(); renderDrawer(); },
     onStartWave: () => startWave(),
@@ -468,9 +472,10 @@
               `<span class="up-c">${ICO.gold}${nf.cost.gold}${df > 0 ? ` +${df}е` : ''}</span></button>`;
           }).join('')
         : '<span class="sel-up-max">МАКС.</span>';
+      const raceTag = me.raceId === 'prophet' && C.RACE_BY_ID[f.raceId] ? ` · ${C.RACE_BY_ID[f.raceId].nameRu}` : '';
       topBar = `<div class="sel-bar">` +
         Render.unitBadge(f, 34, false) +
-        `<div class="sel-info"><b>T${f.tier} · ${f.nameRu}</b>` +
+        `<div class="sel-info"><b>T${f.tier} · ${f.nameRu}${raceTag}</b>` +
         `<small>ХП ${s.hp} · ${s.damageMin}-${s.damageMax} <i class="dot" style="background:${atk.color}"></i>· ${arm.short} · д.${s.range}</small>` +
         (f.abilityRu ? `<small class="sel-ab">${f.abilityRu}</small>` : `<small>${f.roleRu}</small>`) +
         `</div>` +
@@ -495,9 +500,14 @@
     const kingDot = me.kingHp < me.kingMaxHp && me.healsLeft > 0 ? '<span class="pip"></span>' : '';
     const ecoDot = usedFood >= me.foodCap ? '<span class="pip amber"></span>' : '';
     const mercBdg = me.ordered.length > 0 ? `<span class="bdg">${me.ordered.length}</span>` : '';
+    const showReroll = me.raceId === 'prophet' && (me.rerollsLeft || 0) > 0;
+    const rerollBtn = showReroll
+      ? `<button class="dact reroll${rerollConfirm ? ' armed' : ''}" data-reroll="1" title="Перебросить 6 бойцов">${rerollConfirm ? 'Точно?' : `🎲 ${me.rerollsLeft}`}</button>`
+      : '';
 
     P.innerHTML = waveMiniHTML(g.wave) + topBar +
-      `<div class="dock-actions">` +
+      `<div class="dock-actions${showReroll ? ' has-reroll' : ''}">` +
+      rerollBtn +
       `<button class="dact" data-drawer="merc" aria-pressed="${drawer === 'merc'}">Наёмники${mercBdg}</button>` +
       `<button class="dact" data-drawer="king" aria-pressed="${drawer === 'king'}">Король${kingDot}</button>` +
       `<button class="dact" data-drawer="eco" aria-pressed="${drawer === 'eco'}">Экон.${ecoDot}</button>` +
@@ -529,7 +539,7 @@
     if (d.menu) {
       MP.leaveGame(); mode = 'bot';
       g = C.newGame(12345, { scale: gameScale, race: gameRace });
-      view = 'mine'; autoSwitchedRival = false; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null;
+      view = 'mine'; autoSwitchedRival = false; sel = null; brushId = null; drawer = null; sellConfirmId = null; rerollConfirm = false; shownPhase = null;
       hideWaveBanner(); renderDrawer(); renderPanel(); showMenu(); return;
     }
     if (d.v) {
@@ -544,6 +554,29 @@
       if (d.s === 'pause') paused = !paused; else { speed = +d.s; paused = false; }
       renderPanel(); return;
     }
+    if (d.reroll) {
+      if (!rerollConfirm) {
+        rerollConfirm = true;
+        renderPanel();
+        toast('Нажмите ещё раз, чтобы перебросить 6 бойцов');
+        return;
+      }
+      rerollConfirm = false;
+      const res = C.act(g, 0, { kind: 'reroll' });
+      if (res.ok) {
+        brushId = null;
+        sel = null;
+        sellConfirmId = null;
+        if (typeof SFX !== 'undefined') SFX.upgrade();
+        toast('Новые 6 бойцов! Осталось перебросов: ' + g.sides[0].rerollsLeft, false, 2600);
+      } else {
+        toast(res.msg, true);
+      }
+      renderPanel();
+      renderHUD();
+      return;
+    }
+    rerollConfirm = false;
     if (d.drawer) { toggleDrawer(d.drawer); return; }
     if (d.clearSel) { sel = null; sellConfirmId = null; renderPanel(); return; }
     if (b.id === 'bGo') { beginDay(); return; }
@@ -607,6 +640,7 @@
       return;
     }
     if (g.phase !== 'morning' || MP.isReady()) return;
+    rerollConfirm = false;
     if (drawer) { closeDrawer(); return; }
     if (view === 'rival') {
       view = 'mine';
@@ -699,7 +733,7 @@
   }
 
   function startWave() {
-    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; swipeStart = null;
+    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; rerollConfirm = false; swipeStart = null;
     hideWaveBanner();
     renderDrawer();
     C.startDay(g);
@@ -721,7 +755,7 @@
       const ha = g.sides[0].history.at(-1);
       const hb = g.sides[1].history.at(-1);
       C.nextMorning(g);
-      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; swipeStart = null;
+      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; rerollConfirm = false; swipeStart = null;
       view = 'mine'; autoSwitchedRival = false;
       if (mode === 'bot') C.botMorning(g, 1, botStyle);
       else MP.resetWaveReady(g.wave);
@@ -743,7 +777,7 @@
     mode = 'bot';
     g = C.newGame((Math.random() * 1e9) | 0, { scale: gameScale, race: gameRace });
     C.botMorning(g, 1, botStyle);
-    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; shownPhase = null; swipeStart = null;
+    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; rerollConfirm = false; shownPhase = null; swipeStart = null;
     view = 'mine'; autoSwitchedRival = false;
     onPhase();
     renderDrawer();
@@ -753,29 +787,39 @@
 
   // ------------------------------------------------------------ меню и окна
   function showMenu() {
+    const isProphet = gameRace === 'prophet';
+    const modeBtns =
+      `<button type="button" data-rmode="prophet" aria-pressed="${isProphet}">🎲 Пророк</button>` +
+      `<button type="button" data-rmode="race" aria-pressed="${!isProphet}">Своя раса (14)</button>`;
+    const raceBlock = isProphet
+      ? `<p class="bdesc" id="raceDesc">${C.PROPHET_CFG.styleRu}</p>`
+      : `<div class="race-grid" role="group" aria-label="Раса">` +
+          C.RACES.map(r => `<button type="button" class="race-btn" data-race="${r.id}" aria-pressed="${gameRace === r.id}">${r.nameRu}</button>`).join('') +
+        `</div><p class="bdesc" id="raceDesc">${C.RACE_BY_ID[gameRace]?.styleRu || ''}</p>`;
     const scaleBtns = [1, 3].map(sc => {
       const cfg = C.SCALES[sc];
       return `<button type="button" data-scale="${sc}" aria-pressed="${gameScale === sc}">${cfg.name}</button>`;
     }).join('');
     const styleBtns = Object.entries(BOT_STYLES).map(([k, info]) =>
       `<button type="button" data-bstyle="${k}" aria-pressed="${botStyle === k}">${info.label}</button>`).join('');
-    const race = C.RACE_BY_ID[gameRace];
     openOv(`<h2>Застава · Legion TD</h2>
-    <p class="lead">Живой автобатлер 1 на 1: воины сталкиваются, закрывают стрелков и восстанавливаются после каждой волны.</p>
-    <div class="race-pill">Раса: ${race.nameRu} (${race.name}) · первая из 14</div>
-    <div class="sec-lbl" style="margin-top:8px">Масштаб игры (для бота и для друга)</div>
+    <p class="lead">Живой автобатлер 1 на 1: 14 рас и режим «Пророк» со случайной сборкой T1–T6.</p>
+    <div class="sec-lbl" style="margin-top:6px">Режим армии</div>
+    <div class="bstyles two" role="group" aria-label="Режим">${modeBtns}</div>
+    ${raceBlock}
+    <div class="sec-lbl" style="margin-top:6px">Масштаб игры (для бота и для друга)</div>
     <div class="bstyles two" role="group" aria-label="Масштаб">${scaleBtns}</div>
     <p class="bdesc" id="scaleDesc">${C.SCALES[gameScale].desc}</p>
     <div class="sec-lbl">Стиль бота</div>
     <div class="bstyles" role="group" aria-label="Стиль бота">${styleBtns}</div>
     <p class="bdesc" id="botDesc">${BOT_STYLES[botStyle].desc}</p>
     <button class="btn go full" data-a="bot">Играть против бота</button>
-    <button class="btn go full" style="margin-top:6px;background:linear-gradient(180deg,#3d8a34,#286422);border-color:#1e4a19" data-a="host">Играть с другом (${C.SCALES[gameScale].label})</button>
+    <button class="btn go full" style="margin-top:6px;background:linear-gradient(180deg,#3d8a34,#286422);border-color:#1e4a19" data-a="host">Играть с другом (${modeLabel(gameRace)} · ${C.SCALES[gameScale].label})</button>
     <div class="row" style="margin-top:9px">
       <input id="iCode" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="код из 4 цифр" autocomplete="off" style="flex:1;height:42px;border-radius:10px;border:2px solid var(--line);padding:0 12px;font:15px Rubik;background:var(--paper);user-select:text">
       <button class="btn" data-a="join">Войти</button>
     </div>
-    <p class="proto">Нажмите «?» в игре: правила, матрица урона и список бойцов.</p>`);
+    <p class="proto">Нажмите «?» в игре: правила, матрица урона и ваши 6 бойцов.</p>`);
   }
 
   function showHost() {
@@ -783,8 +827,8 @@
     const link = MP.shareUrl() + '#z-' + code;
     const cfg = C.SCALES[gameScale];
     MP.joinGame(code, 'host', { scale: gameScale, race: gameRace });
-    openOv(`<h2>Игра с другом · ${cfg.label}</h2>
-    <p class="lead">Масштаб матча: <b>${cfg.name}</b>. Отправьте другу ссылку — матч начнётся сразу, как он подключится.</p>
+    openOv(`<h2>Игра с другом · ${modeLabel(gameRace)} · ${cfg.label}</h2>
+    <p class="lead">Режим: <b>${modeLabel(gameRace)}</b> · масштаб: <b>${cfg.name}</b>. Отправьте другу ссылку — матч начнётся сразу, как он подключится.</p>
     <input id="iLink" readonly value="${link}" style="width:100%;height:42px;border-radius:10px;border:2px solid var(--line);padding:0 10px;font:13.5px Rubik;background:var(--paper);user-select:text">
     <button class="btn go full" style="margin-top:8px" data-a="copy">Скопировать ссылку</button>
     <p class="lead" style="margin-top:12px">Код игры: <b style="font-size:28px;letter-spacing:.15em">${code}</b><br>Друг вводит его в меню: «Войти».</p>
@@ -793,7 +837,7 @@
   }
 
   function showJoining(code) {
-    openOv(`<h2>Подключение</h2><p class="lead">Входим в игру <b>${code}</b>…</p><p class="hint">Масштаб (1× или ×3) автоматически подхватится от создателя комнаты.</p><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">В меню</button>`);
+    openOv(`<h2>Подключение</h2><p class="lead">Входим в игру <b>${code}</b>…</p><p class="hint">Режим (Пророк / раса) и масштаб (1× или ×3) автоматически подхватятся от создателя комнаты.</p><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">В меню</button>`);
   }
   function showNoRoom() {
     openOv(`<h2>Нет связи</h2><p class="lead">Игра с другом сейчас недоступна.</p><p>Проверьте интернет и попробуйте создать комнату заново.</p><button class="btn go full" data-a="bot">Играть против бота</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">В меню</button>`);
@@ -808,24 +852,32 @@
     const cell = v => `<td style="text-align:center;font-weight:700;color:${v >= 1.2 ? '#2f7a2a' : v <= 0.8 ? '#b3261e' : 'var(--soft)'}">${Math.round(v * 100)}%</td>`;
     const matrix = `<div class="scroll"><table class="mx"><thead><tr><th></th>${arms.map(k => `<th><i class="dot" style="background:${C.ARMOR[k].color}"></i>${C.ARMOR[k].short}</th>`).join('')}</tr></thead>` +
       `<tbody>${atks.map(k => `<tr><th><i class="dot" style="background:${C.ATTACK[k].color}"></i>${C.ATTACK[k].name}</th>${arms.map(a => cell(C.ATTACK[k].vs[a])).join('')}</tr>`).join('')}</tbody></table></div>`;
-    const race = C.RACE_BY_ID[gameRace];
-    const unitsList = race.baseFighters.map(id => {
+    const curSide = g && g.sides[0];
+    const pal = (curSide && curSide.palette) || C.RACE_BY_ID.mech.baseFighters;
+    const isProphet = curSide ? curSide.raceId === 'prophet' : gameRace === 'prophet';
+    const listTitle = isProphet
+      ? 'Ваш набор «Пророка» (T1–T6)'
+      : `Раса «${modeLabel(curSide ? curSide.raceId : gameRace)}» (T1–T6)`;
+    const unitsList = pal.map(id => {
       const f = C.FIGHTERS[id];
+      const rName = isProphet && C.RACE_BY_ID[f.raceId] ? ` [${C.RACE_BY_ID[f.raceId].nameRu}]` : '';
       const ups = f.upgradesTo.map(tid => C.FIGHTERS[tid].nameRu + (C.FIGHTERS[tid].upgradesTo.length ? ' → ' + C.FIGHTERS[tid].upgradesTo.map(t2 => C.FIGHTERS[t2].nameRu).join('/') : '')).join(' / ');
-      return `<li>${Render.unitBadge(f, 28, false)}<span><b>T${f.tier} ${f.nameRu}</b> (${f.cost.gold}g, еда ${f.foodCost}) — ${f.roleRu}.${ups ? ' Улучшения: ' + ups + '.' : ''}</span></li>`;
+      const ab = f.abilityRu ? ` ${f.abilityRu}.` : '';
+      return `<li>${Render.unitBadge(f, 28, false)}<span><b>T${f.tier} ${f.nameRu}${rName}</b> (${f.cost.gold}g, еда ${f.foodCost}) — ${f.roleRu}.${ab}${ups ? ' Улучшения: ' + ups + '.' : ''}</span></li>`;
     }).join('');
 
     openOv(`<h2>Правила · Legion TD</h2>
     <ul>
       <li><b>Быстрая расстановка.</b> Выберите бойца внизу и просто тапайте по клеткам — они ставятся один за другим. Нажмите на стоящего воина, чтобы улучшить или продать его.</li>
+      <li><b>Режим «Пророк».</b> В начале матча выпадает 6 случайных бойцов (T1–T6) со всех 14 рас. Кнопка <b>🎲</b> внизу позволяет перебросить набор (2 раза за матч), не теряя уже поставленных воинов.</li>
       <li><b>Тактика.</b> Прижимайте танков к стенам (меньше врагов достаёт их сразу), а стрелков прячьте за их спинами.</li>
       <li><b>Бой крупным планом и соперник.</b> В бою камера следит за вашей линией во всю ширину экрана. Нажмите <b>«👁 Враг»</b> вверху справа (или свайпните влево/вправо по полю), чтобы заглянуть к сопернику — если ваша волна отобьётся раньше, камера переключится на него сама.</li>
       <li><b>Наёмники, Король, Экономика.</b> Открываются шторкой снизу и не занимают место на поле.</li>
     </ul>
     <h3 class="h3">Матрица урона (атака × броня)</h3>${matrix}
-    <h3 class="h3">Раса «${race.nameRu}» (T1–T6)</h3><ul class="sm">${unitsList}</ul>
+    <h3 class="h3">${listTitle}</h3><ul class="sm">${unitsList}</ul>
     <button class="btn go full" data-a="close">Продолжить</button>
-    <button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню (сменить масштаб)</button>`);
+    <button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню (сменить режим/масштаб)</button>`);
   }
 
   function openOv(html) { $('sheet').innerHTML = html; $('ov').classList.add('on'); }
@@ -834,11 +886,27 @@
   $('sheet').addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.dataset.rmode) {
+      gameRace = b.dataset.rmode === 'prophet' ? 'prophet' : (menuPickRace || 'mech');
+      showMenu();
+      return;
+    }
+    if (b.dataset.race) {
+      const rid = b.dataset.race;
+      if (C.RACE_BY_ID[rid]) {
+        gameRace = rid;
+        menuPickRace = rid;
+        $('sheet').querySelectorAll('[data-race]').forEach(el => el.setAttribute('aria-pressed', el.dataset.race === rid ? 'true' : 'false'));
+        const d = $('raceDesc'); if (d) d.textContent = C.RACE_BY_ID[rid].styleRu || '';
+        const hb = $('sheet').querySelector('[data-a="host"]'); if (hb) hb.textContent = `Играть с другом (${modeLabel(gameRace)} · ${C.SCALES[gameScale].label})`;
+      }
+      return;
+    }
     if (b.dataset.scale) {
       gameScale = +b.dataset.scale === 3 ? 3 : 1;
       $('sheet').querySelectorAll('[data-scale]').forEach(el => el.setAttribute('aria-pressed', +el.dataset.scale === gameScale ? 'true' : 'false'));
       const d = $('scaleDesc'); if (d) d.textContent = C.SCALES[gameScale].desc;
-      const hb = $('sheet').querySelector('[data-a="host"]'); if (hb) hb.textContent = `Играть с другом (${C.SCALES[gameScale].label})`;
+      const hb = $('sheet').querySelector('[data-a="host"]'); if (hb) hb.textContent = `Играть с другом (${modeLabel(gameRace)} · ${C.SCALES[gameScale].label})`;
       renderHUD();
       return;
     }
@@ -859,7 +927,7 @@
     if (a === 'menu') {
       MP.leaveGame(); mode = 'bot';
       g = C.newGame(12345, { scale: gameScale, race: gameRace });
-      view = 'mine'; autoSwitchedRival = false; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null; swipeStart = null;
+      view = 'mine'; autoSwitchedRival = false; sel = null; brushId = null; drawer = null; sellConfirmId = null; rerollConfirm = false; shownPhase = null; swipeStart = null;
       hideWaveBanner(); renderDrawer(); renderPanel(); showMenu();
     }
     if (a === 'join') {
@@ -968,6 +1036,9 @@
   window.__ltd = {
     state: () => g,
     scale: () => gameScale,
+    race: () => gameRace,
+    palette: () => g?.sides[0]?.palette,
+    rerollsLeft: () => g?.sides[0]?.rerollsLeft,
     wave: () => g?.wave,
     phase: () => g?.phase,
     brush: () => brushId,

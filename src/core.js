@@ -7,7 +7,8 @@ const Core = (function () {
   const B = typeof Balance !== 'undefined' ? Balance : require('./data/balance.js');
   const {
     GRID, DT, ARMOR, ATTACK, COMBAT, SCALES,
-    RACES, RACE_BY_ID, FIGHTERS, PROPHET, MERCS, MERC_BY_ID, WAVES, ECONOMY, ENABLED_RACES,
+    RACES, RACE_BY_ID, FIGHTERS, FIGHTER_SKILLS, PROPHET, PROPHET_CFG,
+    MERCS, MERC_BY_ID, WAVES, ECONOMY, ENABLED_RACES,
   } = B;
   const MAX_WAVES = WAVES.length; // 31
 
@@ -23,6 +24,19 @@ const Core = (function () {
     const r = rngStep(g.rs);
     g.rs = r.s;
     return r.v;
+  }
+  function rollProphetPalette(rsObj, prevPalette) {
+    const out = [];
+    for (let t = 1; t <= 6; t++) {
+      const rawPool = PROPHET.pools['tier' + t] || [];
+      const prevId = prevPalette && prevPalette[t - 1];
+      const pool = prevId && rawPool.length > 1 ? rawPool.filter(id => id !== prevId) : rawPool;
+      const r = rngStep(rsObj.s);
+      rsObj.s = r.s;
+      const idx = Math.floor(r.v * pool.length);
+      out.push(pool[Math.min(pool.length - 1, idx)]);
+    }
+    return out;
   }
   function clamp(v, lo, hi) {
     return v < lo ? lo : v > hi ? hi : v;
@@ -161,12 +175,19 @@ const Core = (function () {
         if (!f) continue;
         const pos = cellCenter(pu.col, pu.row);
         const s = f.stats;
+        const sk = f.skill || FIGHTER_SKILLS[f.id] || null;
+        const isHitCounter = f.id === 'h00X' || f.id === 'h11Y';
+        const hasManaShield = !!(sk && sk.manaShield);
+        const maxMana = f.id === 'h00X' ? 9 : f.id === 'h11Y' ? 4 : hasManaShield ? (s.mana || 400) : (s.mana || 0);
+        const initMana = isHitCounter ? 0 : hasManaShield ? maxMana : (s.manaStart || (sk && sk.manaBonus ? maxMana : 0));
+        const isMine = !!(sk && sk.mine);
         const u = {
           id: this.nextUid++,
           refId: pu.id || 0,
           team: 0,
           kind: 'fighter',
           typeId: f.id,
+          raceId: f.raceId,
           name: f.nameRu,
           x: pos.x,
           y: pos.y,
@@ -174,38 +195,71 @@ const Core = (function () {
           hp: s.hp,
           maxHp: s.hp,
           hpRegen: s.hpRegen || 0,
-          armor: s.armor,
+          armor: s.armor + (sk && sk.bonusArmor ? sk.bonusArmor : 0),
           armorType: s.armorType,
           dmgMin: s.damageMin,
           dmgMax: s.damageMax,
           attackType: s.attackType,
           attackCd: s.attackCooldown > 0 ? s.attackCooldown : 1,
           range: s.range,
-          isRanged: s.range > 200,
+          isRanged: isMine ? false : s.range > 200,
           isFlying: !!s.isFlying,
-          moveSpeed: s.moveSpeed > 0 ? s.moveSpeed : 270,
+          moveSpeed: isMine ? 0 : (s.moveSpeed > 0 ? s.moveSpeed : 270),
           splash: s.splash || null,
           bounce: s.bounce || null,
+          skill: sk,
           isBoss: false,
-          immovable: false,
+          immovable: isMine,
           bounty: 0,
-          mana: f.id === 'h00X' ? 0 : (f.id === 'h11Y' ? 0 : (s.manaStart || 0)),
-          maxMana: f.id === 'h00X' ? 9 : (f.id === 'h11Y' ? 4 : (s.mana || 0)),
+          mana: initMana,
+          maxMana,
+          manaRegen: isHitCounter ? 0 : (s.manaRegen > 0 ? s.manaRegen : (hasManaShield || (sk && sk.manaBonus) ? 2 : 0)),
           surgeCd: 0,
+          spellCd: sk ? (sk.pulseAoe ? 0.35 : 0.6) : 0,
+          summonCd: sk && sk.summon ? 0.8 : 0,
+          summonIds: [],
+          mirageDone: false,
+          mineFuse: -1,
+          hitsCount: 0,
           cd: 0,
           targetId: 0,
           auraDmgMul: 1,
+          auraRangedDmgMul: 1,
+          auraAtkMul: 1,
+          auraMoveMul: 1,
           auraRegen: 0,
+          auraLifesteal: 0,
+          auraArmor: 0,
+          auraManaRegen: 0,
+          auraThorns: 0,
+          auraEnemyDmgMul: 1,
+          auraEnemySlowMul: 1,
+          stunT: 0,
           slowMul: 1,
+          atkSlowMul: 1,
           slowT: 0,
           poisonDps: 0,
           poisonT: 0,
+          missChance: 0,
+          missT: 0,
+          armorDebuff: 0,
+          armorDebuffT: 0,
+          armorBuff: 0,
+          armorBuffT: 0,
+          chillShieldT: 0,
+          buffT: sk && sk.selfBuff ? sk.selfBuff.dur : 0,
+          furyT: 0,
+          furyCd: 0,
           withdrawUsed: false,
           withdrawT: 0,
           hitT: 0,
           alive: true,
           leaked: false,
           fromMerc: false,
+          ownerId: 0,
+          lifeT: 0,
+          burnDps: 0,
+          burnR: 0,
           dealt: 0,
         };
         this.units.push(u);
@@ -218,6 +272,7 @@ const Core = (function () {
         team: 0,
         kind: 'king',
         typeId: 'king',
+        raceId: '',
         name: 'Король',
         x: GRID.kingX,
         y: GRID.kingY,
@@ -237,26 +292,59 @@ const Core = (function () {
         moveSpeed: 0,
         splash: null,
         bounce: null,
+        skill: null,
         isBoss: false,
         immovable: true,
         bounty: 0,
         mana: 0,
         maxMana: 0,
+        manaRegen: 0,
         surgeCd: 0,
+        spellCd: 0,
+        summonCd: 0,
+        summonIds: [],
+        mirageDone: false,
+        mineFuse: -1,
+        hitsCount: 0,
         cd: 0,
         targetId: 0,
         auraDmgMul: 1,
+        auraRangedDmgMul: 1,
+        auraAtkMul: 1,
+        auraMoveMul: 1,
         auraRegen: 0,
+        auraLifesteal: 0,
+        auraArmor: 0,
+        auraManaRegen: 0,
+        auraThorns: 0,
+        auraEnemyDmgMul: 1,
+        auraEnemySlowMul: 1,
+        stunT: 0,
         slowMul: 1,
+        atkSlowMul: 1,
         slowT: 0,
         poisonDps: 0,
         poisonT: 0,
+        missChance: 0,
+        missT: 0,
+        armorDebuff: 0,
+        armorDebuffT: 0,
+        armorBuff: 0,
+        armorBuffT: 0,
+        chillShieldT: 0,
+        buffT: 0,
+        furyT: 0,
+        furyCd: 0,
         withdrawUsed: false,
         withdrawT: 0,
         hitT: 0,
         alive: kingSt.hp > 0,
         leaked: false,
         fromMerc: false,
+        ownerId: 0,
+        lifeT: 0,
+        burnDps: 0,
+        burnR: 0,
         healsLeft: kingSt.healsLeft,
         healPct: kingSt.healPct,
         dealt: 0,
@@ -351,7 +439,7 @@ const Core = (function () {
       let atk = 0;
       for (const u of this.units) {
         if (!u.alive) continue;
-        if (u.team === 0 && u.kind === 'fighter') def++;
+        if (u.team === 0 && (u.kind === 'fighter' || u.kind === 'summon')) def++;
         else if (u.team === 1) atk++;
       }
       this.defendersAlive = def;
@@ -385,6 +473,98 @@ const Core = (function () {
       this.fx.push(obj);
     }
 
+    spawnSummon(owner, spec, isIllusion) {
+      const ang = this.rand() * Math.PI * 2;
+      const off = owner.r + (spec.r || 26) + 12;
+      const sx = clamp(owner.x + Math.cos(ang) * off, spec.r || 26, this.W - (spec.r || 26));
+      const sy = clamp(owner.y + Math.sin(ang) * off - 18, spec.r || 26, this.H - (spec.r || 26));
+      const u = {
+        id: this.nextUid++,
+        refId: 0,
+        team: 0,
+        kind: 'summon',
+        typeId: isIllusion ? owner.typeId : ('sum_' + owner.typeId),
+        raceId: owner.raceId || '',
+        name: spec.name || 'Призыв',
+        x: sx,
+        y: sy,
+        r: spec.r || 26,
+        hp: spec.hp,
+        maxHp: spec.hp,
+        hpRegen: 0,
+        armor: spec.armor || 0,
+        armorType: spec.armorType || 'medium',
+        dmgMin: spec.dmgMin,
+        dmgMax: spec.dmgMax,
+        attackType: spec.atkType || 'normal',
+        attackCd: spec.atkCd > 0 ? spec.atkCd : 1.0,
+        range: spec.range || 90,
+        isRanged: (spec.range || 90) > 200,
+        isFlying: !!spec.isFlying,
+        moveSpeed: spec.moveSpeed > 0 ? spec.moveSpeed : 270,
+        splash: null,
+        bounce: null,
+        skill: null,
+        isBoss: false,
+        immovable: false,
+        bounty: 0,
+        mana: 0,
+        maxMana: 0,
+        manaRegen: 0,
+        surgeCd: 0,
+        spellCd: 0,
+        summonCd: 0,
+        summonIds: [],
+        mirageDone: false,
+        mineFuse: -1,
+        hitsCount: 0,
+        cd: 0.25,
+        targetId: 0,
+        auraDmgMul: 1,
+        auraRangedDmgMul: 1,
+        auraAtkMul: 1,
+        auraMoveMul: 1,
+        auraRegen: 0,
+        auraLifesteal: 0,
+        auraArmor: 0,
+        auraManaRegen: 0,
+        auraThorns: 0,
+        auraEnemyDmgMul: 1,
+        auraEnemySlowMul: 1,
+        stunT: 0,
+        slowMul: 1,
+        atkSlowMul: 1,
+        slowT: 0,
+        poisonDps: 0,
+        poisonT: 0,
+        missChance: 0,
+        missT: 0,
+        armorDebuff: 0,
+        armorDebuffT: 0,
+        armorBuff: 0,
+        armorBuffT: 0,
+        chillShieldT: 0,
+        buffT: 0,
+        furyT: 0,
+        furyCd: 0,
+        withdrawUsed: false,
+        withdrawT: 0,
+        hitT: 0,
+        alive: true,
+        leaked: false,
+        fromMerc: false,
+        ownerId: owner.id,
+        lifeT: 60,
+        burnDps: spec.burnDps || 0,
+        burnR: spec.burnR || 0,
+        dealt: 0,
+      };
+      this.units.push(u);
+      owner.summonIds.push(u.id);
+      this.pushFx({ kind: 'shield', x: u.x, y: u.y, r: u.r * 1.4 });
+      return u;
+    }
+
     spawnAttacker(spec) {
       const s = spec.stats;
       const u = {
@@ -393,6 +573,7 @@ const Core = (function () {
         team: 1,
         kind: spec.kind,
         typeId: spec.typeId,
+        raceId: '',
         name: spec.name,
         x: clamp(spec.x, spec.radius, this.W - spec.radius),
         y: clamp(spec.y, spec.radius, this.H - spec.radius),
@@ -412,26 +593,59 @@ const Core = (function () {
         moveSpeed: s.moveSpeed > 0 ? s.moveSpeed : 270,
         splash: s.splash || null,
         bounce: s.bounce || null,
+        skill: null,
         isBoss: !!spec.isBoss,
         immovable: false,
         bounty: spec.bounty || 0,
         mana: 0,
         maxMana: 0,
+        manaRegen: 0,
         surgeCd: 0,
+        spellCd: 0,
+        summonCd: 0,
+        summonIds: [],
+        mirageDone: false,
+        mineFuse: -1,
+        hitsCount: 0,
         cd: 0,
         targetId: 0,
         auraDmgMul: 1,
+        auraRangedDmgMul: 1,
+        auraAtkMul: 1,
+        auraMoveMul: 1,
         auraRegen: 0,
+        auraLifesteal: 0,
+        auraArmor: 0,
+        auraManaRegen: 0,
+        auraThorns: 0,
+        auraEnemyDmgMul: 1,
+        auraEnemySlowMul: 1,
+        stunT: 0,
         slowMul: 1,
+        atkSlowMul: 1,
         slowT: 0,
         poisonDps: 0,
         poisonT: 0,
+        missChance: 0,
+        missT: 0,
+        armorDebuff: 0,
+        armorDebuffT: 0,
+        armorBuff: 0,
+        armorBuffT: 0,
+        chillShieldT: 0,
+        buffT: 0,
+        furyT: 0,
+        furyCd: 0,
         withdrawUsed: false,
         withdrawT: 0,
         hitT: 0,
         alive: true,
         leaked: false,
         fromMerc: !!spec.fromMerc,
+        ownerId: 0,
+        lifeT: 0,
+        burnDps: 0,
+        burnR: 0,
         dealt: 0,
       };
       this.units.push(u);
@@ -440,7 +654,49 @@ const Core = (function () {
     applyHit(attacker, target, rawDmg, atkType, isCrit, opts) {
       if (!target || !target.alive) return 0;
       if (target.withdrawT > 0) return 0;
-      const dmg = calcDamage(rawDmg, atkType, target.armor, target.armorType);
+      const isSpell = !!(opts && opts.isSpell);
+      const tsk = target.skill;
+
+      // Промах (Seduce) и уклонение (Evasion)
+      if (!isSpell) {
+        if (attacker && attacker.missT > 0 && attacker.missChance > 0 && this.rand() < attacker.missChance) {
+          return 0;
+        }
+        if (tsk && tsk.evasion && this.rand() < tsk.evasion) {
+          return 0;
+        }
+      }
+
+      const effArmor = target.armor
+        + (target.auraArmor || 0)
+        + (target.armorBuffT > 0 ? target.armorBuff : 0)
+        + (target.buffT > 0 && tsk && tsk.selfBuff && tsk.selfBuff.armorAdd ? tsk.selfBuff.armorAdd : 0)
+        - (target.armorDebuffT > 0 ? target.armorDebuff : 0);
+
+      let dmg = calcDamage(rawDmg, atkType, effArmor, target.armorType);
+
+      if (atkType === 'pierce' && tsk && tsk.pierceMul) {
+        dmg *= tsk.pierceMul;
+      }
+
+      if (!isSpell && tsk && tsk.block && this.rand() < tsk.block.p) {
+        dmg = Math.max(2, dmg - tsk.block.amt);
+      }
+
+      if (tsk && tsk.manaShield && target.mana > 0 && dmg > 0) {
+        const ms = tsk.manaShield;
+        const maxAbsorb = dmg * ms.absorbPct;
+        const manaNeeded = maxAbsorb / ms.dmgPerMana;
+        if (target.mana >= manaNeeded) {
+          target.mana -= manaNeeded;
+          dmg -= maxAbsorb;
+        } else {
+          const absorbed = target.mana * ms.dmgPerMana;
+          target.mana = 0;
+          dmg = Math.max(0, dmg - absorbed);
+        }
+      }
+
       target.hp -= dmg;
       target.hitT = 0.14;
       if (attacker) attacker.dealt += dmg;
@@ -453,13 +709,63 @@ const Core = (function () {
         }
       }
 
+      // Вампиризм атакующего (собственный + аура для ближников)
+      if (!isSpell && attacker && attacker.alive && dmg > 0) {
+        const ls = (attacker.skill && attacker.skill.lifesteal ? attacker.skill.lifesteal : 0)
+          + (!attacker.isRanged ? (attacker.auraLifesteal || 0) : 0);
+        if (ls > 0 && attacker.hp < attacker.maxHp) {
+          attacker.hp = Math.min(attacker.maxHp, attacker.hp + dmg * ls);
+        }
+      }
+
+      // Шипы и замораживающий ответ (только по не-заклинаниям)
+      if (!isSpell && attacker && attacker.alive && attacker.team !== target.team) {
+        if (!attacker.isRanged) {
+          const thornsPct = (tsk && tsk.thornsPct ? tsk.thornsPct : 0) + (target.auraThorns || 0);
+          const thornsDmg = rawDmg * thornsPct + (tsk && tsk.thornsFlat ? tsk.thornsFlat : 0);
+          if (thornsDmg > 0) {
+            this.applyHit(target, attacker, thornsDmg, 'magic', false, { isSpell: true });
+          }
+        }
+        if ((tsk && tsk.chillAttackers) || target.chillShieldT > 0) {
+          attacker.slowMul = Math.min(attacker.slowMul, 0.7);
+          attacker.atkSlowMul = Math.min(attacker.atkSlowMul, 0.78);
+          attacker.slowT = Math.max(attacker.slowT, 3.0);
+        }
+      }
+
+      // Дебаффы от попадания
       if (opts && opts.frostSlow) {
         target.slowMul = Math.min(target.slowMul, 0.75);
         target.slowT = Math.max(target.slowT, 2.0);
       }
+      if (opts && opts.slowHit) {
+        const sh = opts.slowHit;
+        if (!sh.airOnly || target.isFlying) {
+          target.slowMul = Math.min(target.slowMul, sh.moveMul || 1);
+          target.atkSlowMul = Math.min(target.atkSlowMul, sh.atkMul || 1);
+          target.slowT = Math.max(target.slowT, sh.dur || 3);
+        }
+      }
       if (opts && opts.poison) {
         target.poisonDps = Math.max(target.poisonDps, 18);
         target.poisonT = Math.max(target.poisonT, 3.0);
+      }
+      if (opts && opts.poisonHit) {
+        const ph = opts.poisonHit;
+        if (ph.stackable) {
+          target.poisonDps = Math.min(180, (target.poisonDps || 0) + ph.dps);
+        } else {
+          target.poisonDps = Math.max(target.poisonDps || 0, ph.dps);
+        }
+        target.poisonT = Math.max(target.poisonT, ph.dur || 5);
+      }
+      if (opts && opts.armorBreak) {
+        target.armorDebuff = Math.max(target.armorDebuff, opts.armorBreak.amt);
+        target.armorDebuffT = Math.max(target.armorDebuffT, opts.armorBreak.dur);
+      }
+      if (opts && opts.stunDur && opts.stunDur > 0 && target.kind !== 'king') {
+        target.stunT = Math.max(target.stunT, opts.stunDur);
       }
 
       if (isCrit) {
@@ -475,6 +781,27 @@ const Core = (function () {
             this.goldEarned += target.bounty;
             this.pushFx({ kind: 'gold', x: target.x, y: target.y - target.r, v: target.bounty });
           }
+        }
+        if (tsk && tsk.deathHeal) {
+          const dh = tsk.deathHeal;
+          const allies = this.units
+            .filter(u => u.alive && u.team === target.team && u.kind !== 'king' && u.hp < u.maxHp && Math.hypot(u.x - target.x, u.y - target.y) <= dh.r)
+            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))
+            .slice(0, dh.maxTargets);
+          for (const a of allies) {
+            a.hp = Math.min(a.maxHp, a.hp + dh.amt);
+            this.pushFx({ kind: 'heal', x: a.x, y: a.y, r: a.r * 1.4 });
+          }
+        }
+        if (tsk && tsk.deathBlast) {
+          const db = tsk.deathBlast;
+          for (const o of this.units) {
+            if (!o.alive || o.team === target.team) continue;
+            if (Math.hypot(o.x - target.x, o.y - target.y) <= db.r) {
+              this.applyHit(target, o, db.dmg, db.atkType || 'magic', false, { isSpell: true });
+            }
+          }
+          this.pushFx({ kind: 'splash', x: target.x, y: target.y, r: db.r });
         }
       }
       return dmg;
@@ -492,73 +819,445 @@ const Core = (function () {
       const byId = new Map();
       for (const u of this.units) if (u.alive) byId.set(u.id, u);
 
-      // 2. Сброс и расчёт аур, статусов, Withdraw и автолечения Короля
+      // 2. Сброс и расчёт аур, маны, таймеров статусов и периодических способностей
       for (const u of this.units) {
         if (!u.alive) continue;
         u.auraDmgMul = 1;
+        u.auraRangedDmgMul = 1;
+        u.auraAtkMul = 1;
+        u.auraMoveMul = 1;
         u.auraRegen = 0;
+        u.auraLifesteal = 0;
+        u.auraArmor = 0;
+        u.auraManaRegen = 0;
+        u.auraThorns = 0;
+        u.auraEnemyDmgMul = 1;
+        u.auraEnemySlowMul = 1;
+
         if (u.hitT > 0) u.hitT = Math.max(0, u.hitT - dt);
         if (u.surgeCd > 0) u.surgeCd = Math.max(0, u.surgeCd - dt);
         if (u.withdrawT > 0) u.withdrawT = Math.max(0, u.withdrawT - dt);
+        if (u.stunT > 0) u.stunT = Math.max(0, u.stunT - dt);
+        if (u.missT > 0) {
+          u.missT = Math.max(0, u.missT - dt);
+          if (u.missT <= EPS) { u.missT = 0; u.missChance = 0; }
+        }
+        if (u.armorDebuffT > 0) {
+          u.armorDebuffT = Math.max(0, u.armorDebuffT - dt);
+          if (u.armorDebuffT <= EPS) { u.armorDebuffT = 0; u.armorDebuff = 0; }
+        }
+        if (u.armorBuffT > 0) {
+          u.armorBuffT = Math.max(0, u.armorBuffT - dt);
+          if (u.armorBuffT <= EPS) { u.armorBuffT = 0; u.armorBuff = 0; }
+        }
+        if (u.chillShieldT > 0) u.chillShieldT = Math.max(0, u.chillShieldT - dt);
+        if (u.buffT > 0) u.buffT = Math.max(0, u.buffT - dt);
+        if (u.furyT > 0) u.furyT = Math.max(0, u.furyT - dt);
+        if (u.furyCd > 0) u.furyCd = Math.max(0, u.furyCd - dt);
+        if (u.spellCd > 0) u.spellCd = Math.max(0, u.spellCd - dt);
+        if (u.summonCd > 0) u.summonCd = Math.max(0, u.summonCd - dt);
         if (u.slowT > 0) {
           u.slowT = Math.max(0, u.slowT - dt);
-          if (u.slowT <= EPS) { u.slowT = 0; u.slowMul = 1; }
+          if (u.slowT <= EPS) { u.slowT = 0; u.slowMul = 1; u.atkSlowMul = 1; }
+        }
+        if (u.kind === 'summon' && u.lifeT > 0) {
+          u.lifeT -= dt;
+          if (u.lifeT <= EPS) { u.hp = 0; u.alive = false; continue; }
         }
       }
 
-      // Ауры союзников и наёмников
+      // Ауры союзников, призывов и наёмников
       for (const a of this.units) {
         if (!a.alive) continue;
-        if (a.typeId === 'h00P' || a.typeId === 'h00Z') {
-          const bonus = a.typeId === 'h00Z' ? 0.12 : 0.07;
-          for (const u of this.units) {
-            if (!u.alive || u.team !== 0 || u.kind !== 'fighter') continue;
-            if (Math.hypot(u.x - a.x, u.y - a.y) <= 500) {
-              u.auraDmgMul = Math.max(u.auraDmgMul, 1 + bonus);
+        const ask = a.skill;
+        if (ask && ask.aura) {
+          const au = ask.aura;
+          const arR = au.r || 450;
+          if (au.kind === 'dmg') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || (u.kind !== 'fighter' && u.kind !== 'summon')) continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraDmgMul = Math.max(u.auraDmgMul, 1 + au.val);
+            }
+          } else if (au.kind === 'rangedDmg') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || !u.isRanged || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraRangedDmgMul = Math.max(u.auraRangedDmgMul, 1 + au.val);
+            }
+          } else if (au.kind === 'haste') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) {
+                u.auraAtkMul = Math.max(u.auraAtkMul, 1 + au.val);
+                u.auraMoveMul = Math.max(u.auraMoveMul, 1 + au.val);
+              }
+            }
+          } else if (au.kind === 'moveSpeed') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraMoveMul = Math.max(u.auraMoveMul, 1 + au.val);
+            }
+          } else if (au.kind === 'meleeLifesteal') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || u.isRanged || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraLifesteal = Math.max(u.auraLifesteal, au.val);
+            }
+          } else if (au.kind === 'regen') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraRegen = Math.max(u.auraRegen, au.val);
+            }
+          } else if (au.kind === 'armor') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraArmor = Math.max(u.auraArmor, au.val);
+            }
+          } else if (au.kind === 'manaRegen') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraManaRegen = Math.max(u.auraManaRegen, au.val);
+            }
+          } else if (au.kind === 'thorns') {
+            for (const u of this.units) {
+              if (!u.alive || u.team !== a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) u.auraThorns = Math.max(u.auraThorns, au.val);
+            }
+          } else if (au.kind === 'enemyDmgDown') {
+            for (const u of this.units) {
+              if (!u.alive || u.team === a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) {
+                u.auraEnemyDmgMul = Math.max(0.55, u.auraEnemyDmgMul * (1 - au.val));
+              }
+            }
+          } else if (au.kind === 'enemySlow') {
+            for (const u of this.units) {
+              if (!u.alive || u.team === a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) {
+                u.auraEnemySlowMul = Math.min(u.auraEnemySlowMul, 1 - au.val);
+              }
+            }
+          } else if (au.kind === 'heartstopper') {
+            for (const u of this.units) {
+              if (!u.alive || u.team === a.team || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) <= arR) {
+                const dps = au.flatDps + u.maxHp * au.pctMaxHp;
+                this.applyHit(a, u, dps * dt, 'magic', false, { isSpell: true });
+              }
+            }
+          } else if (au.kind === 'geyser') {
+            for (const u of this.units) {
+              if (!u.alive || u.kind === 'king') continue;
+              if (Math.hypot(u.x - a.x, u.y - a.y) > arR) continue;
+              if (u.team === a.team) u.auraRegen = Math.max(u.auraRegen, au.healPerSec);
+              else this.applyHit(a, u, au.enemyDps * dt, 'magic', false, { isSpell: true });
             }
           }
-        } else if (a.typeId === 'h04V') {
+        }
+        // Аура огня у призванного Инфернала/Диабло
+        if (a.burnDps > 0 && a.burnR > 0) {
+          for (const u of this.units) {
+            if (!u.alive || u.team === a.team || u.kind === 'king') continue;
+            if (Math.hypot(u.x - a.x, u.y - a.y) <= a.burnR) {
+              this.applyHit(a, u, a.burnDps * dt, 'magic', false, { isSpell: true });
+            }
+          }
+        }
+        // Ауры наёмников
+        if (a.typeId === 'h04V') {
           for (const u of this.units) {
             if (!u.alive || u.team !== 1) continue;
-            if (Math.hypot(u.x - a.x, u.y - a.y) <= 300) {
-              u.auraDmgMul = Math.max(u.auraDmgMul, 1.08);
-            }
+            if (Math.hypot(u.x - a.x, u.y - a.y) <= 300) u.auraDmgMul = Math.max(u.auraDmgMul, 1.08);
           }
         } else if (a.typeId === 'h04T' || a.typeId === 'h05B') {
           const reg = a.typeId === 'h05B' ? 10 : 3;
           for (const u of this.units) {
             if (!u.alive || u.team !== 1) continue;
-            if (Math.hypot(u.x - a.x, u.y - a.y) <= 300) {
-              u.auraRegen = Math.max(u.auraRegen, reg);
-            }
+            if (Math.hypot(u.x - a.x, u.y - a.y) <= 300) u.auraRegen = Math.max(u.auraRegen, reg);
           }
         } else if (a.typeId === 'h05A') {
-          // Инфернал: аура пламени (20 маг. урона/с ближайшим защитникам)
           for (const u of this.units) {
-            if (!u.alive || u.team !== 0 || u.kind !== 'fighter') continue;
+            if (!u.alive || u.team !== 0 || (u.kind !== 'fighter' && u.kind !== 'summon')) continue;
             if (Math.hypot(u.x - a.x, u.y - a.y) <= 160) {
-              this.applyHit(a, u, 20 * dt, 'magic', false, null);
+              this.applyHit(a, u, 20 * dt, 'magic', false, { isSpell: true });
             }
           }
         }
       }
 
-      // Реген, яд, Withdraw (Doomsday Machine) и автолечение Короля
+      // Реген ХП/маны, яд, Withdraw, Бешенство, Мины, Призывы и активные способности
+      let anyEnemiesAlive = false;
+      for (const u of this.units) if (u.alive && u.team === 1) { anyEnemiesAlive = true; break; }
+
       for (const u of this.units) {
         if (!u.alive) continue;
+        const sk = u.skill;
+
         const totalRegen = (u.hpRegen || 0) + (u.auraRegen || 0);
         if (totalRegen > 0 && u.hp < u.maxHp) {
           u.hp = Math.min(u.maxHp, u.hp + totalRegen * dt);
         }
+        if (u.maxMana > 0 && u.typeId !== 'h00X' && u.typeId !== 'h11Y') {
+          const mReg = (u.manaRegen || 0) + (u.auraManaRegen || 0) * u.maxMana;
+          if (mReg > 0 && u.mana < u.maxMana) {
+            u.mana = Math.min(u.maxMana, u.mana + mReg * dt);
+          }
+        }
         if (u.poisonT > 0) {
           u.poisonT = Math.max(0, u.poisonT - dt);
-          this.applyHit(null, u, u.poisonDps * dt, 'magic', false, null);
+          this.applyHit(null, u, u.poisonDps * dt, 'magic', false, { isSpell: true });
           if (u.poisonT <= EPS) { u.poisonT = 0; u.poisonDps = 0; }
         }
-        if (u.alive && u.typeId === 'h00V' && !u.withdrawUsed && u.hp <= u.maxHp * 0.15) {
+        if (!u.alive) continue;
+
+        if (sk && sk.withdraw && !u.withdrawUsed && u.hp <= u.maxHp * sk.withdraw.hpPct) {
           u.withdrawUsed = true;
-          u.withdrawT = 2.0;
+          u.withdrawT = sk.withdraw.dur;
           this.pushFx({ kind: 'withdraw', x: u.x, y: u.y, r: u.r * 1.45 });
+        }
+        if (sk && sk.frenzy && anyEnemiesAlive && u.hp > 1) {
+          u.hp = Math.max(1, u.hp - sk.frenzy.hpDrain * dt);
+        }
+        if (sk && sk.fury && u.furyCd <= EPS && u.stunT <= EPS && anyEnemiesAlive) {
+          const near = this.units.some(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 150);
+          if (near) {
+            u.furyT = sk.fury.dur;
+            u.furyCd = sk.fury.cd;
+          }
+        }
+        if (sk && sk.mirage && !u.mirageDone && anyEnemiesAlive) {
+          u.mirageDone = true;
+          const cnt = sk.mirage.count || 2;
+          for (let m = 0; m < cnt; m++) this.spawnSummon(u, sk.mirage, true);
+        }
+        if (sk && sk.summon && u.summonCd <= EPS && u.stunT <= EPS && anyEnemiesAlive) {
+          u.summonIds = u.summonIds.filter(sid => {
+            const su = byId.get(sid);
+            return su && su.alive;
+          });
+          if (u.summonIds.length < (sk.summon.max || 2)) {
+            this.spawnSummon(u, sk.summon, false);
+            u.summonCd = sk.summon.cd || 20;
+          }
+        }
+        if (sk && sk.mine) {
+          if (u.mineFuse < 0) {
+            const triggered = this.units.some(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= 240);
+            if (triggered) u.mineFuse = sk.mine.fuse;
+          } else {
+            u.mineFuse -= dt;
+            if (u.mineFuse <= EPS) {
+              const mr = sk.mine.r || 180;
+              for (const o of this.units) {
+                if (!o.alive || o.team === u.team) continue;
+                if (Math.hypot(o.x - u.x, o.y - u.y) <= mr) {
+                  this.applyHit(u, o, sk.mine.dmg, 'chaos', false, { isSpell: true });
+                }
+              }
+              this.pushFx({ kind: 'splash', x: u.x, y: u.y, r: mr });
+              u.hp = 0;
+              u.alive = false;
+              continue;
+            }
+          }
+        }
+
+        // Активные периодические способности (не срабатывают в стане)
+        if (!sk || u.stunT > EPS || u.spellCd > EPS) continue;
+
+        if (sk.pulseAoe) {
+          const sp = sk.pulseAoe;
+          const es = this.units
+            .filter(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= sp.r)
+            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))
+            .slice(0, sp.maxTargets || 4);
+          if (es.length > 0) {
+            for (const e of es) {
+              this.applyHit(u, e, sp.dmg, sp.atkType || 'magic', false, {
+                isSpell: true,
+                slowHit: sp.slowMul ? { moveMul: sp.slowMul, atkMul: 0.85, dur: sp.slowDur || 4 } : null,
+              });
+            }
+            this.pushFx({ kind: 'splash', x: u.x, y: u.y, r: sp.r * 0.72 });
+            u.spellCd = sp.cd;
+            continue;
+          }
+        }
+        if (sk.chainSpell) {
+          const cs = sk.chainSpell;
+          let cur = this.units
+            .filter(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= cs.r)
+            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
+          if (cur) {
+            const hit = new Set();
+            let fromX = u.x, fromY = u.y;
+            let dmg = cs.dmg;
+            for (let hop = 0; hop < (cs.maxTargets || 5) && cur; hop++) {
+              hit.add(cur.id);
+              this.applyHit(u, cur, dmg, cs.atkType || 'magic', false, { isSpell: true });
+              this.pushFx({ kind: 'chain', x0: fromX, y0: fromY, x1: cur.x, y1: cur.y });
+              fromX = cur.x; fromY = cur.y;
+              dmg *= (1 - (cs.decay || 0.15));
+              let next = null, bd = 320;
+              for (const o of this.units) {
+                if (!o.alive || o.team === u.team || hit.has(o.id)) continue;
+                const d = Math.hypot(o.x - fromX, o.y - fromY);
+                if (d <= bd) { bd = d; next = o; }
+              }
+              cur = next;
+            }
+            u.spellCd = cs.cd;
+            continue;
+          }
+        }
+        if (sk.nova) {
+          const nv = sk.nova;
+          const es = this.units.filter(e => e.alive && e.team !== u.team && (!nv.groundOnly || !e.isFlying) && Math.hypot(e.x - u.x, e.y - u.y) <= nv.r);
+          if (es.length > 0) {
+            for (const e of es) {
+              this.applyHit(u, e, nv.dmg, 'magic', false, {
+                isSpell: true,
+                slowHit: nv.slowMul ? { moveMul: nv.slowMul, atkMul: 0.85, dur: nv.slowDur || 4 } : null,
+                stunDur: nv.stunDur ? (e.isBoss ? (nv.bossStun || 0.25) : nv.stunDur) : 0,
+              });
+            }
+            this.pushFx({ kind: 'splash', x: u.x, y: u.y, r: nv.r });
+            u.spellCd = nv.cd;
+            continue;
+          }
+        }
+        if (sk.iceStar) {
+          const ic = sk.iceStar;
+          const tg = this.units
+            .filter(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= ic.r)
+            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
+          if (tg) {
+            this.applyHit(u, tg, ic.targetDmg, 'magic', false, { isSpell: true, slowHit: { moveMul: ic.slowMul, atkMul: 0.85, dur: ic.slowDur } });
+            for (const o of this.units) {
+              if (!o.alive || o.team === u.team || o.id === tg.id) continue;
+              if (Math.hypot(o.x - tg.x, o.y - tg.y) <= ic.r * 0.85) {
+                this.applyHit(u, o, ic.novaDmg, 'magic', false, { isSpell: true, slowHit: { moveMul: ic.slowMul, atkMul: 0.85, dur: ic.slowDur } });
+              }
+            }
+            this.pushFx({ kind: 'splash', x: tg.x, y: tg.y, r: ic.r * 0.85 });
+            u.spellCd = ic.cd;
+            continue;
+          }
+        }
+        if (sk.stormBolt) {
+          const sb = sk.stormBolt;
+          const tg = this.units
+            .filter(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= sb.r)
+            .sort((a, b) => (b.isBoss - a.isBoss) || (b.hp - a.hp))[0];
+          if (tg) {
+            this.applyHit(u, tg, sb.dmg, 'magic', false, { isSpell: true, stunDur: tg.isBoss ? sb.bossDur : sb.dur });
+            this.pushFx({ kind: 'lightning', x0: u.x, y0: u.y, x1: tg.x, y1: tg.y });
+            u.spellCd = sb.cd;
+            continue;
+          }
+        }
+        if (sk.haunt) {
+          const ht = sk.haunt;
+          const tg = this.units
+            .filter(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= ht.r)
+            .sort((a, b) => (b.isBoss - a.isBoss) || (b.hp - a.hp))[0];
+          if (tg) {
+            this.applyHit(u, tg, ht.dps * 0.5, 'magic', false, {
+              isSpell: true,
+              poisonHit: { dps: ht.dps, dur: ht.dur },
+              slowHit: { moveMul: 0.85, atkMul: ht.atkMul, dur: ht.dur },
+            });
+            this.pushFx({ kind: 'chain', x0: u.x, y0: u.y, x1: tg.x, y1: tg.y });
+            u.spellCd = ht.cd;
+            continue;
+          }
+        }
+        if (sk.entangle) {
+          const en = sk.entangle;
+          const tg = this.units
+            .filter(e => e.alive && e.team !== u.team && !e.isFlying && Math.hypot(e.x - u.x, e.y - u.y) <= en.r)
+            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
+          if (tg) {
+            this.applyHit(u, tg, en.dps, 'magic', false, {
+              isSpell: true,
+              poisonHit: { dps: en.dps, dur: tg.isBoss ? en.bossDur : en.dur },
+              stunDur: tg.isBoss ? en.bossDur : en.dur,
+            });
+            this.pushFx({ kind: 'splash', x: tg.x, y: tg.y, r: tg.r * 1.5 });
+            u.spellCd = en.cd;
+            continue;
+          }
+        }
+        if (sk.seduce) {
+          const sd = sk.seduce;
+          const es = this.units.filter(e => e.alive && e.team !== u.team && Math.hypot(e.x - u.x, e.y - u.y) <= sd.r);
+          if (es.length > 0) {
+            for (const e of es) {
+              e.missChance = Math.max(e.missChance, sd.miss);
+              e.missT = Math.max(e.missT, sd.dur);
+            }
+            this.pushFx({ kind: 'shield', x: u.x, y: u.y, r: sd.r * 0.65 });
+            u.spellCd = sd.cd;
+            continue;
+          }
+        }
+        if (sk.singleHeal) {
+          const sh = sk.singleHeal;
+          const ally = this.units
+            .filter(a => a.alive && a.team === u.team && a.kind !== 'king' && a.hp < a.maxHp * 0.96 && Math.hypot(a.x - u.x, a.y - u.y) <= sh.r)
+            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
+          if (ally) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + sh.amt);
+            this.pushFx({ kind: 'heal', x: ally.x, y: ally.y, r: ally.r * 1.4 });
+            u.spellCd = sh.cd;
+            continue;
+          }
+        }
+        if (sk.aoeHeal) {
+          const ah = sk.aoeHeal;
+          const allies = this.units
+            .filter(a => a.alive && a.team === u.team && a.kind !== 'king' && a.hp < a.maxHp * 0.98 && Math.hypot(a.x - u.x, a.y - u.y) <= ah.r)
+            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))
+            .slice(0, ah.maxTargets || 5);
+          if (allies.length > 0) {
+            for (const ally of allies) {
+              ally.hp = Math.min(ally.maxHp, ally.hp + ah.amt);
+              this.pushFx({ kind: 'heal', x: ally.x, y: ally.y, r: ally.r * 1.35 });
+            }
+            u.spellCd = ah.cd;
+            continue;
+          }
+        }
+        if (sk.chainHeal) {
+          const ch = sk.chainHeal;
+          const allies = this.units
+            .filter(a => a.alive && a.team === u.team && a.kind !== 'king' && a.hp < a.maxHp * 0.98 && Math.hypot(a.x - u.x, a.y - u.y) <= ch.r)
+            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))
+            .slice(0, ch.maxTargets || 7);
+          if (allies.length > 0) {
+            let amt = ch.amt;
+            let fx0 = u.x, fy0 = u.y;
+            for (const ally of allies) {
+              ally.hp = Math.min(ally.maxHp, ally.hp + amt);
+              this.pushFx({ kind: 'heal', x: ally.x, y: ally.y, r: ally.r * 1.25 });
+              this.pushFx({ kind: 'chain', x0: fx0, y0: fy0, x1: ally.x, y1: ally.y });
+              fx0 = ally.x; fy0 = ally.y;
+              amt *= (1 - (ch.decay || 0.1));
+            }
+            u.spellCd = ch.cd;
+            continue;
+          }
+        }
+        if (sk.waterShield && anyEnemiesAlive) {
+          const ws = sk.waterShield;
+          const ally = this.units
+            .filter(a => a.alive && a.team === u.team && a.kind !== 'king' && a.armorBuffT <= 1 && Math.hypot(a.x - u.x, a.y - u.y) <= ws.r)
+            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp) || (a.y - b.y))[0];
+          if (ally) {
+            ally.armorBuff = Math.max(ally.armorBuff, ws.armorAdd);
+            ally.armorBuffT = Math.max(ally.armorBuffT, ws.dur);
+            ally.chillShieldT = Math.max(ally.chillShieldT, ws.dur);
+            this.pushFx({ kind: 'shield', x: ally.x, y: ally.y, r: ally.r * 1.5 });
+            u.spellCd = ws.cd;
+          }
         }
       }
 
@@ -584,29 +1283,48 @@ const Core = (function () {
         }
         const atk = byId.get(p.atkId) || null;
         if (tg && tg.alive) {
-          this.applyHit(atk, tg, p.dmg, p.atkType, p.isCrit, { frostSlow: p.frostSlow, poison: p.poison });
+          this.applyHit(atk, tg, p.dmg, p.atkType, p.isCrit, {
+            frostSlow: p.frostSlow,
+            poison: p.poison,
+            slowHit: p.slowHit,
+            poisonHit: p.poisonHit,
+            armorBreak: p.armorBreak,
+            stunDur: p.stunDur,
+          });
+          if (p.onHitMagic && tg.alive) {
+            this.applyHit(atk, tg, p.onHitMagic, 'magic', false, { isSpell: true });
+          }
         }
         if (p.splash) {
           const sr = p.splash.r || 140;
           const sk = p.splash.k || 0.5;
           for (const o of this.units) {
             if (!o.alive || o.team !== p.targetTeam || (tg && o.id === tg.id)) continue;
+            if (p.splash.groundOnly && o.isFlying) continue;
             if (Math.hypot(o.x - p.tx, o.y - p.ty) <= sr) {
-              this.applyHit(atk, o, p.dmg * sk, p.atkType, false, null);
+              this.applyHit(atk, o, p.dmg * sk, p.atkType, false, { isSpell: true });
             }
           }
           this.pushFx({ kind: 'splash', x: p.tx, y: p.ty, r: sr, atkType: p.atkType });
         }
         if (p.bounce && p.bounce.left > 0 && tg) {
-          let best = null;
-          let bd = p.bounce.area || 300;
-          for (const o of this.units) {
-            if (!o.alive || o.team !== p.targetTeam || o.id === tg.id) continue;
-            const d = Math.hypot(o.x - p.tx, o.y - p.ty);
-            if (d <= bd) { bd = d; best = o; }
-          }
-          if (best) {
-            this.applyHit(atk, best, p.dmg * (1 - (p.bounce.damageLoss || 0.3)), p.atkType, false, null);
+          const visited = new Set([tg.id]);
+          let bx = p.tx, by = p.ty;
+          let bdmg = p.dmg;
+          for (let hop = 0; hop < p.bounce.left; hop++) {
+            let best = null;
+            let bd = p.bounce.area || 300;
+            for (const o of this.units) {
+              if (!o.alive || o.team !== p.targetTeam || visited.has(o.id)) continue;
+              const d = Math.hypot(o.x - bx, o.y - by);
+              if (d <= bd) { bd = d; best = o; }
+            }
+            if (!best) break;
+            visited.add(best.id);
+            bdmg *= (1 - (p.bounce.damageLoss || 0.3));
+            this.applyHit(atk, best, bdmg, p.atkType, false, { isSpell: true });
+            this.pushFx({ kind: 'chain', x0: bx, y0: by, x1: best.x, y1: best.y });
+            bx = best.x; by = best.y;
           }
         }
       }
@@ -651,7 +1369,7 @@ const Core = (function () {
         let bestAny = null;
         let bdAny = Infinity;
         for (const v of this.units) {
-          if (!v.alive || v.team !== 0 || v.kind !== 'fighter') continue;
+          if (!v.alive || v.team !== 0 || (v.kind !== 'fighter' && v.kind !== 'summon')) continue;
           const d = Math.hypot(v.x - u.x, v.y - u.y);
           if (this.inAttackRange(u, v)) {
             if (d < bdIn || (d === bdIn && v.id < bestIn.id)) { bdIn = d; bestIn = v; }
@@ -689,7 +1407,7 @@ const Core = (function () {
       // 5. Движение + огибание флангов + жёсткие 2D-коллизии и стены
       const aliveList = this.units.filter(u => u.alive);
       for (const u of aliveList) {
-        if (u.immovable) continue;
+        if (u.immovable || u.stunT > EPS) continue;
         const tg = targets.get(u.id);
         if (tg && attacking.has(u.id)) continue;
 
@@ -702,8 +1420,6 @@ const Core = (function () {
         dx /= dist;
         dy /= dist;
 
-        // Если впереди на той же плоскости мешает другой юнит, ближние бойцы обходят его с фланга,
-        // а стена физически перекрывает обход со своей стороны.
         if (!u.isRanged) {
           let steerX = 0;
           let steerY = 0;
@@ -716,7 +1432,6 @@ const Core = (function () {
             if (bd < 1e-4 || bd > blockDist) continue;
             const dot = (bx * dx + by * dy) / bd;
             if (dot <= 0.45) continue;
-            // Две касательные: выбираем ту, которая ближе к свободной от стен стороне (и дальше от блокировщика)
             const px1 = -dy, py1 = dx;
             const px2 = dy, py2 = -dx;
             const s1 = (u.x + px1 * (u.r + 28));
@@ -738,7 +1453,8 @@ const Core = (function () {
           if (md > 1e-4) { dx = mx / md; dy = my / md; }
         }
 
-        const sp = u.moveSpeed * (u.slowMul || 1) * (rush && u.team === 1 ? 1.5 : 1);
+        const selfMoveMul = (u.buffT > 0 && u.skill && u.skill.selfBuff && u.skill.selfBuff.moveMul) ? u.skill.selfBuff.moveMul : 1;
+        const sp = u.moveSpeed * (u.slowMul || 1) * (u.auraEnemySlowMul || 1) * (u.auraMoveMul || 1) * selfMoveMul * (rush && u.team === 1 ? 1.5 : 1);
         u.x += dx * sp * dt;
         u.y += dy * sp * dt;
       }
@@ -785,22 +1501,34 @@ const Core = (function () {
 
       // 6. Атаки и боевые способности (урон зависит от реальной позиции после коллизий)
       for (const u of aliveList) {
-        const speedMul = (u.withdrawT > 0 ? 0.1 : 1) * (u.slowMul || 1);
+        if (u.stunT > EPS || u.dmgMax <= 0) continue;
+        const sk = u.skill;
+        const selfAtkMul = (u.buffT > 0 && sk && sk.selfBuff && sk.selfBuff.atkMul) ? sk.selfBuff.atkMul : 1;
+        const furyMul = (u.furyT > 0 && sk && sk.fury) ? sk.fury.atkMul : 1;
+        const frenzyMul = (sk && sk.frenzy) ? sk.frenzy.atkMul : 1;
+        const speedMul = (u.withdrawT > 0 ? 0.1 : 1) * (u.atkSlowMul || u.slowMul || 1) * (u.auraAtkMul || 1) * selfAtkMul * furyMul * frenzyMul;
         u.cd = Math.max(0, u.cd - dt * speedMul);
         const tg = targets.get(u.id);
         if (!tg || !tg.alive) continue;
         if (u.cd > EPS || !this.inAttackRange(u, tg)) continue;
 
         u.cd = u.attackCd;
+        u.hitsCount++;
         const baseDmg = u.dmgMin + this.rand() * (u.dmgMax - u.dmgMin);
-        let dmg = baseDmg * u.auraDmgMul * (rush && u.team === 1 ? 1.5 : 1);
+        const selfDmgMul = (u.buffT > 0 && sk && sk.selfBuff && sk.selfBuff.dmgMul) ? sk.selfBuff.dmgMul : 1;
+        let dmg = baseDmg * u.auraDmgMul * (u.isRanged ? (u.auraRangedDmgMul || 1) : 1) * (u.auraEnemyDmgMul || 1) * selfDmgMul * (rush && u.team === 1 ? 1.5 : 1);
         let isCrit = false;
 
-        // Способности Mech
-        if (u.typeId === 'h00W' && this.rand() < 0.27) {
-          dmg *= 4;
+        if (sk && sk.focusEnergy && u.mana > 0) {
+          dmg += Math.floor(u.mana / sk.focusEnergy);
+        }
+        if (sk && sk.crit && this.rand() < sk.crit.p) {
+          dmg *= sk.crit.mul;
           isCrit = true;
-        } else if (u.typeId === 'h00T' && !tg.isBoss && this.rand() < 0.03) {
+        } else if (sk && sk.airCrit && tg.isFlying && this.rand() < sk.airCrit.p) {
+          dmg *= sk.airCrit.mul;
+          isCrit = true;
+        } else if (sk && sk.finishChance && !tg.isBoss && this.rand() < sk.finishChance) {
           dmg *= 60;
           isCrit = true;
         }
@@ -810,55 +1538,104 @@ const Core = (function () {
           dmg *= 2;
         }
 
-        let splash = u.splash ? { r: u.splash.half || u.splash.full || 120, k: u.splash.halfFactor || 0.5 } : null;
-        if (u.typeId === 'h11Y') {
+        let splash = u.splash ? { r: u.splash.half || u.splash.full || 120, k: u.splash.halfFactor || 0.5, groundOnly: !!(sk && sk.groundSplash) } : null;
+        if (sk && sk.everyNthSplash) {
           u.mana = (u.mana || 0) + 1;
-          if (u.mana >= 4) {
+          if (u.mana >= sk.everyNthSplash.n) {
             u.mana = 0;
-            splash = { r: 140, k: 0.5 };
+            splash = { r: sk.everyNthSplash.r, k: sk.everyNthSplash.k };
           }
         }
-
-        if (u.typeId === 'h00X') {
-          u.mana = Math.min(9, (u.mana || 0) + 1);
-          if (u.mana >= 9 && u.surgeCd <= EPS) {
+        if (sk && sk.surge) {
+          u.mana = Math.min(sk.surge.hits, (u.mana || 0) + 1);
+          if (u.mana >= sk.surge.hits && u.surgeCd <= EPS) {
             u.mana = 0;
-            u.surgeCd = 2.0;
-            this.applyHit(u, tg, 80, 'magic', false, null);
+            u.surgeCd = sk.surge.cd;
+            this.applyHit(u, tg, sk.surge.dmg, 'magic', false, { isSpell: true });
             this.pushFx({ kind: 'lightning', x0: u.x, y0: u.y, x1: tg.x, y1: tg.y });
           }
         }
 
+        let onHitMagic = sk && sk.onHitMagic ? sk.onHitMagic : 0;
+        if (sk && sk.manaBonus && u.mana >= sk.manaBonus.cost) {
+          u.mana -= sk.manaBonus.cost;
+          onHitMagic += sk.manaBonus.dmg;
+        }
+        let stunDur = 0;
+        if (sk && sk.bash && this.rand() < sk.bash.p) {
+          onHitMagic += sk.bash.dmg;
+          stunDur = tg.isBoss ? (sk.bash.bossDur || 0.2) : sk.bash.dur;
+        }
+        if (sk && sk.feast && u.hitsCount % sk.feast.hits === 0 && u.hp < u.maxHp) {
+          u.hp = Math.min(u.maxHp, u.hp + sk.feast.heal);
+          this.pushFx({ kind: 'heal', x: u.x, y: u.y, r: u.r * 1.25 });
+        }
+
         const frostSlow = u.typeId === 'h051';
         const poison = u.typeId === 'h05B';
+        const hitOpts = {
+          frostSlow,
+          poison,
+          slowHit: sk && sk.slowHit ? sk.slowHit : null,
+          poisonHit: sk && sk.poisonHit ? sk.poisonHit : null,
+          armorBreak: sk && sk.armorBreak ? sk.armorBreak : null,
+          stunDur,
+        };
 
         if (u.isRanged) {
           const sp = PROJ_SPEED[u.attackType] || 900;
-          const dist = Math.hypot(tg.x - u.x, tg.y - u.y);
-          const dur = clamp(dist / sp, 0.08, 0.45);
-          this.projs.push({
-            id: this.nextProjId++,
-            atkId: u.id,
-            tgId: tg.id,
-            targetTeam: tg.team,
-            x0: u.x,
-            y0: u.y,
-            x: u.x,
-            y: u.y,
-            tx: tg.x,
-            ty: tg.y,
-            t: 0,
-            dur,
-            dmg,
-            atkType: u.attackType,
-            isCrit,
-            splash,
-            bounce: u.bounce ? { area: u.bounce.area || 300, left: Math.max(0, (u.bounce.maxTargets || 1) - 1), damageLoss: u.bounce.damageLoss || 0.3 } : null,
-            frostSlow,
-            poison,
-          });
+          const fireProj = (targetUnit, dVal, critFlag) => {
+            const dist = Math.hypot(targetUnit.x - u.x, targetUnit.y - u.y);
+            const dur = clamp(dist / sp, 0.08, 0.45);
+            this.projs.push({
+              id: this.nextProjId++,
+              atkId: u.id,
+              tgId: targetUnit.id,
+              targetTeam: targetUnit.team,
+              x0: u.x,
+              y0: u.y,
+              x: u.x,
+              y: u.y,
+              tx: targetUnit.x,
+              ty: targetUnit.y,
+              t: 0,
+              dur,
+              dmg: dVal,
+              atkType: u.attackType,
+              isCrit: critFlag,
+              splash,
+              bounce: u.bounce ? { area: u.bounce.area || 300, left: Math.max(0, (u.bounce.maxTargets || 1) - 1), damageLoss: u.bounce.damageLoss || 0.3 } : null,
+              onHitMagic,
+              frostSlow: hitOpts.frostSlow,
+              poison: hitOpts.poison,
+              slowHit: hitOpts.slowHit,
+              poisonHit: hitOpts.poisonHit,
+              armorBreak: hitOpts.armorBreak,
+              stunDur: hitOpts.stunDur,
+            });
+          };
+          fireProj(tg, dmg, isCrit);
+          if (sk && sk.multishot && sk.multishot > 1) {
+            const extras = this.units
+              .filter(e => e.alive && e.team !== u.team && e.id !== tg.id && this.inAttackRange(u, e))
+              .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))
+              .slice(0, sk.multishot - 1);
+            for (const ex of extras) fireProj(ex, dmg, false);
+          }
         } else {
-          this.applyHit(u, tg, dmg, u.attackType, isCrit, { frostSlow, poison });
+          this.applyHit(u, tg, dmg, u.attackType, isCrit, hitOpts);
+          if (onHitMagic > 0 && tg.alive) {
+            this.applyHit(u, tg, onHitMagic, 'magic', false, { isSpell: true });
+          }
+          if (sk && sk.cleaveProc && this.rand() < sk.cleaveProc.p) {
+            for (const o of this.units) {
+              if (!o.alive || o.team === u.team || o.id === tg.id || o.isFlying) continue;
+              if (Math.hypot(o.x - tg.x, o.y - tg.y) <= sk.cleaveProc.r) {
+                this.applyHit(u, o, sk.cleaveProc.dmg, u.attackType, false, { isSpell: true });
+              }
+            }
+            this.pushFx({ kind: 'splash', x: tg.x, y: tg.y, r: sk.cleaveProc.r * 0.7 });
+          }
           this.pushFx({ kind: 'slash', x0: u.x, y0: u.y, x1: tg.x, y1: tg.y, team: u.team, isCrit });
         }
       }
@@ -876,14 +1653,18 @@ const Core = (function () {
   }
 
   // ---------------------------------------------------------------- состояние матча
-  function newSide(name, isBot, cfg, raceId) {
-    const rid = RACE_BY_ID[raceId] ? raceId : ENABLED_RACES[0];
-    const palette = RACE_BY_ID[rid].baseFighters.slice();
+  function newSide(name, isBot, cfg, raceId, rollSeed) {
+    const isProphet = raceId === 'prophet';
+    const rid = isProphet ? 'prophet' : (RACE_BY_ID[raceId] ? raceId : 'mech');
+    const rsObj = { s: (rollSeed >>> 0) || 12345 };
+    const palette = isProphet ? rollProphetPalette(rsObj, null) : RACE_BY_ID[rid].baseFighters.slice();
     return {
       name,
       isBot,
       raceId: rid,
       palette,
+      rollRs: rsObj.s,
+      rerollsLeft: isProphet ? PROPHET_CFG.rerollsMax : 0,
       gold: cfg.startGold,
       lumber: cfg.startLumber,
       lumberFrac: 0,
@@ -911,8 +1692,14 @@ const Core = (function () {
   function newGame(seed, opts) {
     opts = opts || {};
     const cfg = scaleCfg(opts.scale);
-    const raceId = opts.race && RACE_BY_ID[opts.race] ? opts.race : ENABLED_RACES[0];
+    const raceId = opts.race === 'prophet'
+      ? 'prophet'
+      : (opts.race && RACE_BY_ID[opts.race] ? opts.race : 'mech');
     const baseSeed = (seed >>> 0) || 12345;
+    const seedA = (baseSeed ^ 0x9E3779B1) >>> 0;
+    const seedB = (baseSeed ^ 0x85EBCA6B) >>> 0;
+    const s0Seed = opts.isGuest ? seedB : seedA;
+    const s1Seed = opts.isGuest ? seedA : seedB;
     const g = {
       wave: 1,
       maxWaves: MAX_WAVES,
@@ -923,7 +1710,7 @@ const Core = (function () {
       rs: baseSeed,
       prepLeft: cfg.prepTime,
       battleTime: 0,
-      sides: [newSide('Вы', false, cfg, raceId), newSide('Бот', true, cfg, raceId)],
+      sides: [newSide('Вы', false, cfg, raceId, s0Seed), newSide('Бот', true, cfg, raceId, s1Seed)],
       zeroAt: [null, null],
       over: null,
     };
@@ -1057,6 +1844,15 @@ const Core = (function () {
         const add = Math.min(s.kingMaxHp - s.kingHp, s.kingMaxHp * cfg.healPct);
         s.kingHp += add;
         return ok(Math.round(add));
+      }
+      case 'reroll': {
+        if (s.raceId !== 'prophet') return no('Переброс доступен только в режиме Пророк');
+        if ((s.rerollsLeft || 0) <= 0) return no('Перебросы закончились');
+        s.rerollsLeft--;
+        const rsObj = { s: (s.rollRs >>> 0) || 12345 };
+        s.palette = rollProphetPalette(rsObj, s.palette);
+        s.rollRs = rsObj.s;
+        return ok(s.palette.slice());
       }
     }
     return no('Неизвестное действие');
@@ -1223,12 +2019,29 @@ const Core = (function () {
     return null;
   }
 
-  function scoreFighterVsWave(f, wStats) {
+  function scoreFighterVsWave(f, wStats, isAirWave) {
+    const sk = f.skill || FIGHTER_SKILLS[f.id] || null;
+    let effDps = f.stats.dps || 0;
+    if (sk && sk.pulseAoe) {
+      effDps += (sk.pulseAoe.dmg * Math.min(sk.pulseAoe.maxTargets || 3, 3)) / Math.max(0.5, sk.pulseAoe.cd || 1.2);
+    }
+    if (sk && sk.mine) {
+      effDps += (sk.mine.dmg * 2) / Math.max(1, sk.mine.fuse || 4);
+    }
+    if (sk && sk.summon) {
+      effDps += ((sk.summon.dmgMin + sk.summon.dmgMax) * 0.5) / Math.max(0.5, sk.summon.atkCd || 1);
+    }
+    if (sk && sk.multishot) effDps *= 1.6;
     const mult = typeMultiplier(f.stats.attackType, wStats.armorType);
-    const dmgScore = f.stats.dps * mult * armorReduction(wStats.armor);
+    const dmgScore = effDps * mult * armorReduction(wStats.armor);
     const incMult = typeMultiplier(wStats.attackType, f.stats.armorType);
     const ehp = f.stats.hp / Math.max(0.4, incMult * armorReduction(f.stats.armor));
-    return (dmgScore * 2.1 + ehp * 0.12) / Math.max(10, f.cost.gold);
+    let score = (dmgScore * 2.1 + ehp * 0.12) / Math.max(10, f.cost.gold);
+    if (sk && (sk.singleHeal || sk.aoeHeal || sk.chainHeal)) score *= 1.15;
+    if (sk && sk.aura) score *= 1.12;
+    if (sk && sk.summon) score *= 1.12;
+    if (isAirWave && (f.stats.range > 200 || f.stats.isFlying || (sk && sk.airCrit))) score *= 1.3;
+    return score;
   }
 
   function botMorning(g, si, style) {
@@ -1236,6 +2049,15 @@ const Core = (function () {
     const s = g.sides[si];
     const cfg = scaleCfg(g.scale);
     const w = WAVES[clamp(g.wave - 1, 0, MAX_WAVES - 1)];
+
+    // 0. Если в режиме Пророк на 1-й волне нет дешёвого танка ближнего боя — перебрасываем 1 раз
+    if (s.raceId === 'prophet' && g.wave === 1 && s.units.length === 0 && s.rerollsLeft > 0) {
+      const hasTank = s.palette.some(tid => {
+        const f = FIGHTERS[tid];
+        return f && f.stats.range <= 200 && f.cost.gold <= 140 && !(f.skill && f.skill.mine);
+      });
+      if (!hasTank) act(g, si, { kind: 'reroll' });
+    }
 
     // 1. Расширение еды (ферма), если почти упёрлись в лимит
     const ensureFood = () => {
@@ -1264,7 +2086,7 @@ const Core = (function () {
           const nxt = FIGHTERS[tid];
           const df = nxt.foodCost - cur.foodCost;
           if (nxt.cost.gold > s.gold || df > freeFood) continue;
-          const sc = scoreFighterVsWave(nxt, w.stats) * 1.18;
+          const sc = scoreFighterVsWave(nxt, w.stats, w.isAir) * 1.18;
           if (sc > bestScore) {
             bestScore = sc;
             best = { kind: 'upgrade', id: u.id, targetId: tid };
@@ -1276,11 +2098,11 @@ const Core = (function () {
       for (const tid of s.palette) {
         const f = FIGHTERS[tid];
         if (f.cost.gold > s.gold || f.foodCost > freeFood) continue;
-        const isFront = f.stats.range <= 240;
+        const isFront = f.stats.range <= 240 || !!(f.skill && f.skill.mine);
         const cell = pickCellFor(s, isFront);
         if (!cell) continue;
         const roleBonus = (wantTank === isFront) ? 1.25 : 0.9;
-        const sc = scoreFighterVsWave(f, w.stats) * roleBonus;
+        const sc = scoreFighterVsWave(f, w.stats, w.isAir) * roleBonus;
         if (sc > bestScore) {
           bestScore = sc;
           best = { kind: 'build', typeId: tid, col: cell.col, row: cell.row };
@@ -1344,7 +2166,10 @@ const Core = (function () {
     RACES,
     RACE_BY_ID,
     FIGHTERS,
+    FIGHTER_SKILLS,
     PROPHET,
+    PROPHET_CFG,
+    rollProphetPalette,
     MERCS,
     MERC_BY_ID,
     WAVES,

@@ -114,11 +114,13 @@ const MP = (function () {
   function linkOk() { return !(mp && mp.room && mp.room.linked) || mp.room.linked(); }
   function myPeer() { return mp?.room?.peers().find(p => p.isMe && p.sameTab)?.peer || null; }
 
+  const validRace = r => (r === 'prophet' || (r && C.RACE_BY_ID[r])) ? r : 'prophet';
+
   async function joinGame(code, role, opts) {
     opts = opts || {};
     hooks.setMode('mp');
     const scale = opts.scale === 3 ? 3 : 1;
-    const race = opts.race && C.RACE_BY_ID[opts.race] ? opts.race : C.ENABLED_RACES[0];
+    const race = validRace(opts.race);
     mp = { code, role, scale, race, ready: false, room: null, oppPeer: null, lost: false, started: false, offSince: 0 };
     const room = await getRoom();
     if (!room) { hooks.onShowNoRoom(); return; }
@@ -162,7 +164,7 @@ const MP = (function () {
           mp.oppPeer = opp.peer;
           mp.started = true;
           const sc = opp.presence.scale === 3 ? 3 : 1;
-          const rc = opp.presence.race && C.RACE_BY_ID[opp.presence.race] ? opp.presence.race : C.ENABLED_RACES[0];
+          const rc = validRace(opp.presence.race);
           mp.scale = sc;
           mp.race = rc;
           mpStart(sc, rc);
@@ -183,7 +185,7 @@ const MP = (function () {
   function mpStart(scale, race) {
     mp.started = true;
     mp.room.presence({ wave: 1, ready: false, st: null }).catch(() => {});
-    hooks.onStart({ code: mp.code, scale, race });
+    hooks.onStart({ code: mp.code, scale, race, role: mp.role });
   }
 
   function mySt() {
@@ -192,6 +194,7 @@ const MP = (function () {
     return {
       raceId: s.raceId,
       palette: s.palette.slice(),
+      rerollsLeft: s.rerollsLeft || 0,
       gold: s.gold,
       lumber: s.lumber,
       income: s.income,
@@ -235,7 +238,10 @@ const MP = (function () {
     o.earnedTotal = num(st.earnedTotal, o.earnedTotal);
     o.sentTotal = Math.max(0, num(st.sentTotal, o.sentTotal) | 0);
     o.nextId = Math.max(1, num(st.nextId, o.nextId) | 0);
-    if (st.raceId && C.RACE_BY_ID[st.raceId]) o.raceId = st.raceId;
+    if (st.raceId === 'prophet' || (st.raceId && C.RACE_BY_ID[st.raceId])) o.raceId = st.raceId;
+    if (typeof st.rerollsLeft === 'number') {
+      o.rerollsLeft = Math.max(0, Math.min(C.PROPHET_CFG.rerollsMax, st.rerollsLeft | 0));
+    }
     if (Array.isArray(st.palette) && st.palette.length === 6 && st.palette.every(id => C.FIGHTERS[id])) {
       o.palette = st.palette.slice();
     }
