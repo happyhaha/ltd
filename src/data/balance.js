@@ -1,132 +1,287 @@
-// Данные баланса «Заставы»: типы атаки и брони, башни, враги, волны, экономика, наёмники, Король.
+// Данные баланса WC3 Legion TD Mega («Застава»).
+// Единый источник чисел — src/data/ltd-raw.json (в браузере передаётся через LTD_DATA).
 // Работает и в браузере (глобальный Balance), и в Node (module.exports).
 const Balance = (function () {
   'use strict';
 
-  // ---------------------------------------------------------------- типы атаки и брони
-  // Система брони и атаки по мотивам Warcraft III: The Frozen Throne (4 типа атаки × 4 типа брони).
+  const RAW = typeof LTD_DATA !== 'undefined' ? LTD_DATA : require('./ltd-raw.json');
+
+  // Активные расы на текущем этапе (Этап 3 подключит остальные 13 рас и Prophet без переделки движка).
+  const ENABLED_RACES = ['mech'];
+
+  // Сетка поля в мировых единицах (соотношение 1:2, 8×16 клеток).
+  const GRID = {
+    cols: 8,
+    buildRows: 10,
+    cell: 128,
+    width: 1024,          // 8 * 128
+    height: 2048,         // 16 * 128
+    spawnTop: 48,
+    spawnBot: 224,
+    buildY0: 384,         // ряд 0 начинается на y=384; ряд 9 заканчивается на y=1664
+    kingX: 512,
+    kingY: 1920,
+    kingRadius: 56,
+    kingEngageY: 1520,    // Король начинает бить прорвавшихся врагов за этой линией или при гибели защитников
+  };
+
+  const DT = 0.05; // 20 Гц, фиксированный детерминированный тик
+
+  // ---------------------------------------------------------------- типы атаки и брони (WC3 Legion TD)
   const ARMOR = {
-    unarmored: { name: 'Без брони',   color: '#5fa83a' },
-    medium:    { name: 'Средняя',     color: '#d07a2a' },
-    heavy:     { name: 'Тяжёлая',     color: '#8c96a3' },
-    fort:      { name: 'Укреплённая', color: '#6b6158' },
+    unarmored: { name: 'Без брони',    short: 'без бр.', color: '#68b048' },
+    light:     { name: 'Лёгкая',       short: 'лёгк.',   color: '#d9a441' },
+    medium:    { name: 'Средняя',      short: 'средн.',  color: '#d07a2a' },
+    heavy:     { name: 'Тяжёлая',      short: 'тяж.',    color: '#7e8fa3' },
+    fortified: { name: 'Укреплённая',  short: 'укреп.',  color: '#6d5c50' },
+    enchanted: { name: 'Зачарованная', short: 'зачар.',  color: '#45b887' },
+    hero:      { name: 'Герой',        short: 'герой',   color: '#c9a227' },
   };
+
+  const DM = RAW.combat.damageMatrix;
   const ATTACK = {
-    pierce: { name: 'Колющая', color: '#4caf50', vs: { unarmored: 1.5, heavy: 0.9, medium: 0.75, fort: 0.35 } },
-    normal: { name: 'Обычная', color: '#d9822b', vs: { medium: 1.5, heavy: 1.0, unarmored: 1.0, fort: 0.7 } },
-    siege:  { name: 'Осадная', color: '#d0452e', vs: { fort: 1.5, unarmored: 1.5, heavy: 1.0, medium: 0.5 } },
-    magic:  { name: 'Магия',   color: '#8a5cd6', vs: { heavy: 2.0, unarmored: 1.0, medium: 0.75, fort: 0.35 } },
+    pierce: { name: 'Колющая', color: '#4caf50', vs: DM.pierce },
+    normal: { name: 'Обычная', color: '#d9822b', vs: DM.normal },
+    magic:  { name: 'Магия',   color: '#8a5cd6', vs: DM.magic },
+    siege:  { name: 'Осадная', color: '#d0452e', vs: DM.siege },
+    chaos:  { name: 'Хаос',    color: '#a82020', vs: DM.chaos },
+    hero:   { name: 'Герой',   color: '#e0b330', vs: DM.hero },
   };
 
-  // ---------------------------------------------------------------- баланс (черновик)
-  // rate = урон в секунду, range = дальность в клетках. Три уровня: база → ветка a или b → a2 или b2.
-  const BAL = {
-    street: { length: 10, rows: 2, road: 1 },
-    dt: 0.05,
-    shops: {
-      crossbow: { name: 'Стрелок', atk: 'pierce', cost: 40, role: 'дальний снайпер',
-        base: { rate: 4.54, range: 3.2 },
-        ups: { a: { name: 'Длинное ружьё', cost: 40, rate: 6.43, range: 3.8, what: 'дальше и быстрее стреляет' },
-               b: { name: 'Прицельный выстрел', cost: 45, rate: 5.29, range: 3.3, crit: { every: 3, mult: 2.0, period: 0.5 }, what: 'каждый 3-й выстрел наносит двойной урон' },
-               a2: { name: 'Гвардейский стрелок', cost: 85, rate: 10.96, range: 4.3, slow: 0.82, what: 'макс. дальность, быстрее и слегка сбивает шаг' },
-               b2: { name: 'Охотник', cost: 90, rate: 8.51, range: 3.5, crit: { every: 3, mult: 2.4, period: 0.5 }, execute: { below: 0.4, mult: 1.5 }, what: 'мощный крит и +50% урона по раненым (<40% HP)' } } },
-      catapult: { name: 'Мортира', atk: 'siege', cost: 55, role: 'взрыв по площади',
-        base: { rate: 2.1, range: 3.0, splash: { r: 0.9, k: 0.85 } },
-        ups: { a: { name: 'Огненные снаряды', cost: 45, rate: 2.4, range: 3.0, splash: { r: 0.95, k: 0.85 }, burn: { dps: 1.6, t: 3 }, what: 'поджигает цель: урон ещё 3 с' },
-               b: { name: 'Тяжёлые ядра', cost: 45, rate: 3.0, range: 3.3, splash: { r: 1.05, k: 0.85 }, what: 'сильнее, дальше и взрыв шире' },
-               a2: { name: 'Напалм', cost: 85, rate: 3.4, range: 3.2, splash: { r: 1.15, k: 0.85 }, burn: { dps: 4.2, t: 4 }, burnAll: true, what: 'поджигает всех во взрыве' },
-               b2: { name: 'Требушет', cost: 90, rate: 5.0, range: 3.8, splash: { r: 1.4, k: 0.85 }, what: 'колоссальный урон и огромный взрыв по великанам' } } },
-      stone: { name: 'Казарма', atk: 'normal', cost: 45, role: 'ближний бой по кругу',
-        base: { rate: 2.0, range: 1.9, aoe: true },
-        ups: { a: { name: 'Удар по земле', cost: 40, rate: 2.5, range: 2.3, aoe: true, what: 'зона удара шире' },
-               b: { name: 'Рыцарь', cost: 40, rate: 3.1, range: 1.9, aoe: true, what: 'удар в упор намного сильнее' },
-               a2: { name: 'Громовой удар', cost: 80, rate: 4.0, range: 2.7, aoe: true, slow: 0.78, what: 'крупная зона, сильный удар и замедление от сотрясения' },
-               b2: { name: 'Молот правосудия', cost: 85, rate: 4.4, range: 2.0, aoe: true, kb: { every: 2.5, dist: 0.6 }, what: 'огромный урон и отбрасывает врагов назад' } } },
-      mage: { name: 'Маг', atk: 'magic', cost: 45, role: 'плавит тяжёлую броню',
-        base: { rate: 3.5, range: 2.9 },
-        ups: { a: { name: 'Архимаг', cost: 45, rate: 5.4, range: 3.0, what: 'намного сильнее удар магией' },
-               b: { name: 'Цепная молния', cost: 45, rate: 3.8, range: 3.0, chain: { n: 3, r: 1.8, k: 0.82 }, what: 'молния бьёт ещё 2 соседних врагов' },
-               a2: { name: 'Метеор', cost: 85, rate: 8.0, range: 3.2, splash: { r: 1.0, k: 0.7 }, what: 'огромный урон и огненный всплеск' },
-               b2: { name: 'Буря', cost: 85, rate: 5.9, range: 3.2, chain: { n: 5, r: 2.1, k: 0.9 }, what: 'молния бьёт сразу по 5 врагам' } } },
-      frost: { name: 'Снежная башня', atk: 'magic', cost: 40, role: 'замедляет врагов',
-        base: { rate: 0.6, range: 2.4, slow: 0.65 },
-        ups: { a: { name: 'Глубокий лёд', cost: 35, rate: 0.8, range: 2.5, slow: 0.5, what: 'замедляет сильнее' },
-               b: { name: 'Метель', cost: 40, rate: 0.5, range: 2.2, aoe: true, slow: 0.75, what: 'замедляет всех в зоне' },
-               a2: { name: 'Вечная мерзлота', cost: 75, rate: 1.0, range: 2.7, slow: 0.4, brittle: 0.35, what: 'цель почти стоит и получает +35% урона' },
-               b2: { name: 'Буран', cost: 80, rate: 1.0, range: 2.6, aoe: true, slow: 0.6, brittle: 0.15, what: 'все в зоне медленнее и получают +15% урона' } } },
-      banner: { name: 'Знамя', atk: null, cost: 40, role: 'усиливает соседние башни',
-        base: { rate: 0, range: 0, aura: { r: 1.6, dmg: 0.3, speed: 0 } },
-        ups: { a: { name: 'Знамя ярости', cost: 40, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.55, speed: 0 }, what: '+55% урона соседям' },
-               b: { name: 'Знамя натиска', cost: 40, rate: 0, range: 0, aura: { r: 1.6, dmg: 0, speed: 0.50 }, what: '+50% к скорости стрельбы соседям' },
-               a2: { name: 'Боевой штандарт', cost: 75, rate: 0, range: 0, aura: { r: 1.6, dmg: 0.7, speed: 0 }, what: '+70% урона соседям' },
-               b2: { name: 'Штандарт натиска', cost: 75, rate: 0, range: 0, aura: { r: 1.9, dmg: 0, speed: 0.65 }, what: '+65% к скорости стрельбы, радиус больше' } } },
+  const COMBAT = RAW.combat;
+
+  // ---------------------------------------------------------------- масштабы партии: 1× и ×3
+  const SCALES = {
+    1: {
+      id: 1,
+      label: '1×',
+      name: '1× · Классика',
+      desc: '12–15 врагов в волне, 1 босс, старт 200 золота. Чётко виден каждый боец и расстановка.',
+      startGold: 200,
+      startLumber: 20,
+      startWisps: 1,
+      startFoodCap: 10,
+      maxFoodCap: 120,
+      prepTime: 60,
+      spawnIv: 0.16,
+      clearBonusMul: 1,
+      farmStep: 8,
+      farmGold: 40,
+      farmLumber: 40,
+      kingHp: 2500,
+      kingRegen: 3,
+      kingDmgMin: 65,
+      kingDmgMax: 75,
+      kingCd: 0.7,
+      kingRange: 715,
+      kingArmor: 5,
+      kingUpgLumber: 40,
+      kingUpgIncome: 2,
+      kingUpgMax: 15,
+      kingUpgHpStep: 350,
+      kingUpgAtkStep: 15,
+      kingUpgRegenStep: 5,
+      healsStart: 2,
+      healPct: 0.35,
     },
-    // desire = здоровье, wallet = награда; serve/drain/penalty — бой с Королём (см. tick)
-    buyers: {
-      // 7 базовых воинов волн
-      goblin:    { name: 'Гоблин',           plural: 'гоблинов',    armor: 'unarmored', desire: 3.0,  speed: 1.05, wallet: 1.25, serve: 0.85, drain: 0.42, penalty: 2 },
-      wolf:      { name: 'Волк',             plural: 'волков',      armor: 'unarmored', desire: 3.0,  speed: 1.55, wallet: 1.5,  serve: 0.8,  drain: 0.45, penalty: 2, ability: 'очень быстрый' },
-      warlock:   { name: 'Колдун',           plural: 'колдунов',    armor: 'unarmored', desire: 10.0, speed: 0.80, wallet: 6.5,  serve: 2.6,  drain: 1.5,  penalty: 7 },
-      berserk:   { name: 'Берсерк',          plural: 'берсерков',   armor: 'medium',    desire: 5.5,  speed: 0.95, wallet: 2.3,  serve: 1.1,  drain: 0.65, penalty: 3 },
-      knight:    { name: 'Латник',           plural: 'латников',    armor: 'heavy',     desire: 7.0,  speed: 0.80, wallet: 2.8,  serve: 1.25, drain: 0.75, penalty: 3 },
-      golem:     { name: 'Голем',            plural: 'големов',     armor: 'fort',      desire: 15.0, speed: 0.55, wallet: 13.0, serve: 4.2,  drain: 2.2,  penalty: 12, unslowable: true, ability: 'не замедляется' },
-      boss:      { name: 'Тролль-вожак',     plural: 'троллей',     armor: 'fort',      desire: 21.0, speed: 0.50, wallet: 42.0, serve: 5.2,  drain: 3.2,  penalty: 18, regen: 0.005, ability: 'восстанавливает здоровье' },
-      // 6 уникальных наёмников
-      drummer:   { name: 'Барабанщик',       plural: 'барабанщиков', armor: 'unarmored', mercOnly: true, desire: 6.0,  speed: 1.05, wallet: 4.0,  serve: 1.4, drain: 0.7, penalty: 3,  haste: { r: 1.8, mul: 1.32 }, ability: 'ускоряет волну вокруг' },
-      shielder:  { name: 'Щитоносец',        plural: 'щитоносцев',   armor: 'heavy',     mercOnly: true, desire: 11.0, speed: 0.92, wallet: 6.5,  serve: 2.2, drain: 1.1, penalty: 5,  tauntPierce: { r: 2.2, dmgMul: 0.65 }, ability: 'идёт первым и закрывает волну от стрел' },
-      priest:    { name: 'Жрец',             plural: 'жрецов',       armor: 'unarmored', mercOnly: true, desire: 8.5,  speed: 0.85, wallet: 5.5,  serve: 2.0, drain: 1.1, penalty: 5,  heal: { r: 1.6, hps: 1.15 }, ability: 'лечит волну и боссов' },
-      smoker:    { name: 'Дымовик',          plural: 'дымовиков',    armor: 'medium',    mercOnly: true, desire: 7.5,  speed: 1.18, wallet: 7.5,  serve: 1.8, drain: 1.0, penalty: 4,  smoke: { dur: 3.0, atX: 3.0, minDeathX: 1.0 }, ability: 'выключает самую дорогую башню на 3 с' },
-      raider:    { name: 'Лазутчик',         plural: 'лазутчиков',   armor: 'unarmored', mercOnly: true, desire: 6.5,  speed: 1.50, wallet: 8.0,  serve: 2.2, drain: 2.8, penalty: 14, ability: 'быстрый, бьёт Короля в 3 раза больнее' },
-      commander: { name: 'Осадный командир', plural: 'командиров',   armor: 'fort',      mercOnly: true, desire: 24.0, speed: 0.62, wallet: 22.0, serve: 4.5, drain: 2.6, penalty: 15, ward: { r: 2.0, dmgMul: 0.72 }, ability: 'укрепляет всех врагов вокруг' },
+    3: {
+      id: 3,
+      label: '×3',
+      name: '×3 · Крупные волны',
+      desc: 'В 3 раза больше врагов, 3 босса, старт 600 золота. Масштабные бои и быстрая экономика.',
+      startGold: 600,
+      startLumber: 60,
+      startWisps: 3,
+      startFoodCap: 15,
+      maxFoodCap: 250,
+      prepTime: 60,
+      spawnIv: 0.09,
+      clearBonusMul: 3,
+      farmStep: 8,
+      farmGold: 40,
+      farmLumber: 80,
+      kingHp: 7400,
+      kingRegen: 3,
+      kingDmgMin: 90,
+      kingDmgMax: 100,
+      kingCd: 0.7,
+      kingRange: 715,
+      kingArmor: 5,
+      kingUpgLumber: 80,
+      kingUpgIncome: 3,
+      kingUpgMax: 15,
+      kingUpgHpStep: 900,
+      kingUpgAtkStep: 25,
+      kingUpgRegenStep: 8,
+      healsStart: 2,
+      healPct: 0.35,
     },
-    waves: {
-      interval: 1.2, bossInterval: 6, hpMul: 1.0, desireGrowth: 0.34, desireQuad: 0.108, walletGrowth: 0.035,
-      // k — сила волны (1 = обычная), iv — интервал между врагами (меньше = плотнее),
-      // tag: rest — передышка, peak — сильная волна, crowd — толпа (много мелких плотной колонной), boss — вожаки
-      days: [
-        { name: 'Разведка гоблинов', groups: [['goblin', 16]], iv: 0.45, k: 0.90 },
-        { name: 'Стая волков', groups: [['wolf', 14]], iv: 0.48, k: 0.90 },
-        { name: 'Ярость берсерков', groups: [['berserk', 10]], iv: 0.60, k: 0.90 },
-        { name: 'Железный строй', groups: [['knight', 10]], iv: 0.62, k: 1.00 },
-        { name: 'Нашествие гоблинов', groups: [['goblin', 32]], iv: 0.28, k: 0.92, tag: 'crowd' },
-        { name: 'Круг колдунов', groups: [['warlock', 6]], iv: 1.35, k: 0.95, tag: 'peak' },
-        { name: 'Неистовая орда', groups: [['berserk', 14]], iv: 0.58, k: 0.95, tag: 'peak' },
-        { name: 'Каменный авангард', groups: [['golem', 3], ['knight', 6]], iv: 0.80, k: 0.90 },
-        { name: 'Волчья облава', groups: [['wolf', 18]], iv: 0.45, k: 0.88, tag: 'rest' },
-        { name: 'Босс: Тролль-вожак', groups: [['boss', 1]], k: 1.00, tag: 'boss' },
-        { name: 'Разведка берсерков', groups: [['berserk', 12]], iv: 0.60, k: 0.88, tag: 'rest' },
-        { name: 'Фаланга латников', groups: [['knight', 20]], iv: 0.42, k: 1.12, tag: 'crowd' },
-        { name: 'Ковен и звери', groups: [['warlock', 8], ['wolf', 16]], iv: 0.52, k: 1.02 },
-        { name: 'Осадные големы', groups: [['golem', 5]], iv: 1.25, k: 1.00, tag: 'peak' },
-        { name: 'Племя берсерков', groups: [['berserk', 20]], iv: 0.50, k: 1.05, tag: 'peak' },
-        { name: 'Дикая орда', groups: [['goblin', 36], ['wolf', 18]], iv: 0.26, k: 1.00, tag: 'crowd' },
-        { name: 'Стальной кулак', groups: [['knight', 16], ['berserk', 10]], iv: 0.52, k: 1.12, tag: 'peak' },
-        { name: 'Дозор колдунов', groups: [['warlock', 8]], iv: 1.15, k: 0.95, tag: 'rest' },
-        { name: 'Каменный легион', groups: [['golem', 6], ['knight', 14]], iv: 0.58, k: 1.05, tag: 'peak' },
-        { name: 'Боссы: Три вожака', groups: [['boss', 3]], k: 1.10, tag: 'boss' },
-        { name: 'Финал: Судный час', groups: [['boss', 3], ['golem', 4], ['knight', 10], ['berserk', 10], ['wolf', 16]], iv: 0.48, k: 1.05, tag: 'boss' },
-      ],
-    },
-    eco: { startCoins: 130, baseIncome: 20, cleanBase: 3, cleanPerDay: 1, startInfluence: 0, influencePerDay: 2, morningTime: 60,
-           connCost: n => 35 + 20 * n },
-    intrigues: [
-      { id: 'drummer',   name: 'Барабанщик',       cost: 2,  bonus: 3, groups: [['drummer', 1]],   what: 'ускоряет волну вокруг (+32%)' },
-      { id: 'shielder',  name: 'Щитоносец',        cost: 3,  bonus: 4, groups: [['shielder', 1]],  what: 'идёт первым и закрывает волну от стрел' },
-      { id: 'priest',    name: 'Жрец',             cost: 4,  bonus: 5, groups: [['priest', 1]],    what: 'лечит раненых врагов и боссов' },
-      { id: 'smoker',    name: 'Дымовик',          cost: 6,  bonus: 6, groups: [['smoker', 1]],    what: 'выключает самую дорогую башню на 3 с' },
-      { id: 'raider',    name: 'Лазутчик',         cost: 7,  bonus: 7, groups: [['raider', 1]],    what: 'быстрый, бьёт Короля в 3 раза больнее' },
-      { id: 'commander', name: 'Осадный командир', cost: 11, bonus: 9, groups: [['commander', 1]], what: 'жирный танк, укрепляет всех врагов вокруг' },
-    ],
-    council: {
-      trust: 100, finalTime: 10,
-      upgrades: {
-        reception: { name: 'Меч короля', what: 'Король быстрее добивает прорвавшихся', bonus: 1, costs: [3, 5, 8], values: [1, 1.4, 1.9, 2.5] },
-        authority: { name: 'Стены',      what: '+8 к здоровью Короля и его максимуму', bonus: 1, costs: [3, 5, 8], values: [0, 8, 16, 24] },
-        heralds:   { name: 'Лекари',     what: 'Каждый вечер лечат Короля (+10 за уровень)', bonus: 1, costs: [3, 5, 8], values: [0, 10, 20, 30] },
+  };
+
+  // ---------------------------------------------------------------- локализация первой расы (Mech)
+  const MECH_RU = {
+    h00M: { nameRu: 'Новобранец',       roleRu: 'дешёвый щит ближнего боя', abilityRu: '' },
+    h00T: { nameRu: 'Ветеран',          roleRu: 'крепкий боец ближнего боя', abilityRu: 'Добивание: 3% шанс мгновенно убить не-босса' },
+    h00O: { nameRu: 'Стрелок',          roleRu: 'дальний колющий урон (600)', abilityRu: '' },
+    h00X: { nameRu: 'Зевс',             roleRu: 'сверхдальний снайпер (800)', abilityRu: 'Молния: каждые 9 ударов 80 маг. урона' },
+    h00Y: { nameRu: 'Пиро',             roleRu: 'прочный боец с уроном Хаоса', abilityRu: 'Быстрая атака Хаосом по любой броне' },
+    h11Y: { nameRu: 'Разрушитель',      roleRu: 'усиленный Хаос + всплеск', abilityRu: 'Каждый 4-й выстрел бьёт по площади (50%)' },
+    h00P: { nameRu: 'Капитан',          roleRu: 'средний боец с аурой', abilityRu: 'Аура: +7% к урону союзникам рядом (500)' },
+    h00Z: { nameRu: 'Адмирал',          roleRu: 'командир линии с аурой', abilityRu: 'Аура: +12% к урону союзникам рядом (500)' },
+    h00N: { nameRu: 'Шторм',            roleRu: 'летающий осадный боец', abilityRu: 'Полёт: не сталкивается с наземными' },
+    h00U: { nameRu: 'Левиафан',         roleRu: 'тяжёлый летающий осадный', abilityRu: 'Полёт: мощный осадный залп' },
+    h00Q: { nameRu: 'Киборг',           roleRu: 'тяжёлый танк ближнего боя', abilityRu: '' },
+    h00W: { nameRu: 'Крогот',           roleRu: 'элитный танк с критом', abilityRu: 'Крит: 27% шанс нанести ×4 урона (и по боссам)' },
+    h00S: { nameRu: 'Неотанк',          roleRu: 'дальний осадный танк', abilityRu: 'Укреплённая броня, дальность 600' },
+    h00V: { nameRu: 'Машина Судного дня', roleRu: 'дальний элитный танк', abilityRu: 'Защита: при ≤15% ХП неуязвим на 2 с' },
+  };
+
+  // Все 184 бойца в едином словаре (готово для всех 14 рас и Prophet).
+  const FIGHTERS = {};
+  for (const [id, f] of Object.entries(RAW.fighters)) {
+    const loc = MECH_RU[id];
+    const foodCost = Math.max(1, f.cost.food || 0);
+    const radius = Math.max(24, Math.min(70, Math.round((f.stats.collision || 15) * 2)));
+    FIGHTERS[id] = {
+      id: f.id,
+      fighterId: f.fighterId,
+      name: f.name,
+      nameRu: loc ? loc.nameRu : f.name,
+      roleRu: loc ? loc.roleRu : (f.stats.isRanged ? 'дальний бой' : 'ближний бой'),
+      abilityRu: loc ? loc.abilityRu : (f.abilities && f.abilities.length ? f.abilities.map(a => a.name).join(', ') : ''),
+      raceId: f.raceId,
+      tier: f.tier,
+      isBase: f.isBase,
+      upgradeFrom: f.upgradeFrom,
+      upgradesTo: f.upgradesTo.slice(),
+      cost: {
+        gold: f.cost.gold,
+        totalGold: f.cost.totalGold,
+        lumber: f.cost.lumber || 0,
+        food: foodCost,
       },
-    },
+      foodCost,
+      radius,
+      stats: Object.assign({}, f.stats),
+      abilities: f.abilities || [],
+      hasScriptedAbility: !!f.hasScriptedAbility,
+    };
+  }
+
+  const RACES = RAW.races.map(r => Object.assign({}, r, {
+    baseFighters: r.baseFighters.slice(),
+    allFighters: r.allFighters.slice(),
+  }));
+  const RACE_BY_ID = Object.fromEntries(RACES.map(r => [r.id, r]));
+  const PROPHET = RAW.prophet;
+
+  // ---------------------------------------------------------------- наёмники (24 юнита из WC3)
+  const MERC_RU = {
+    h04O: { nameRu: 'Ополченец',      abilityRu: '' },
+    h04P: { nameRu: 'Лучник',         abilityRu: 'дальний бой (400)' },
+    h04R: { nameRu: 'Вурдалак',       abilityRu: '' },
+    h04S: { nameRu: 'Воин',           abilityRu: 'крепкий боец' },
+    h04Q: { nameRu: 'Дракончик',      abilityRu: 'полёт' },
+    h04T: { nameRu: 'Отшельник',      abilityRu: 'лечит союзников (+3 ХП/с)' },
+    h04U: { nameRu: 'Динозавр',       abilityRu: 'дальний колющий' },
+    h04V: { nameRu: 'Командир',       abilityRu: 'аура: +8% урона союзникам' },
+    h04W: { nameRu: 'Фурболг',        abilityRu: 'высокий урон' },
+    h04X: { nameRu: 'Виверна',        abilityRu: 'полёт, дальний (300)' },
+    h04Y: { nameRu: 'Катапульта',     abilityRu: 'дальность 700, ×2 по Королю' },
+    h04Z: { nameRu: 'Кровавый орк',   abilityRu: 'быстрый и мощный' },
+    h050: { nameRu: 'Ледяной волк',   abilityRu: 'быстрая атака (0.7 с)' },
+    h051: { nameRu: 'Ледяной тролль', abilityRu: 'замедляет цель (-25%)' },
+    h052: { nameRu: 'Чернокнижник',   abilityRu: 'дальний маг (400)' },
+    h053: { nameRu: 'Пандарен',       abilityRu: 'мощный танк' },
+    h055: { nameRu: 'Баллиста',       abilityRu: 'осадный, дальность 700' },
+    h056: { nameRu: 'Шаман',          abilityRu: 'быстрый маг (400)' },
+    h057: { nameRu: 'Мясник',         abilityRu: 'огромное здоровье' },
+    h05M: { nameRu: 'Горгулья',       abilityRu: 'полёт, дальний (250)' },
+    h059: { nameRu: 'Бегемот',        abilityRu: 'укреплённый осадный танк' },
+    h05B: { nameRu: 'Кракен',         abilityRu: 'яд + аура лечения (+10 ХП/с)' },
+    h05A: { nameRu: 'Инфернал',       abilityRu: 'жжёт врагов рядом (20 маг./с)' },
+    h0BR: { nameRu: 'Демон',          abilityRu: 'дальний Хаос, элита' },
   };
 
-  return { ARMOR, ATTACK, BAL };
+  const MERCS = RAW.mercenaries.map(m => {
+    const loc = MERC_RU[m.id] || { nameRu: m.name, abilityRu: '' };
+    return {
+      id: m.id,
+      name: m.name,
+      nameRu: loc.nameRu,
+      abilityRu: loc.abilityRu,
+      barracks: m.barracks,
+      tier: m.tier,
+      unlockWave: m.unlockWave,
+      bossWaveEarlyUnlock: m.bossWaveEarlyUnlock,
+      lumberCost: m.lumberCost,
+      income: m.income,
+      bounty: m.bounty,
+      radius: Math.max(24, Math.min(68, Math.round((m.stats.collision || 15) * 2))),
+      stats: Object.assign({}, m.stats),
+      abilities: m.abilities || [],
+      description: m.description,
+    };
+  });
+  const MERC_BY_ID = Object.fromEntries(MERCS.map(m => [m.id, m]));
+
+  // ---------------------------------------------------------------- волны 1–31 (WC3 Legion TD Mega)
+  const WAVE_NAMES_RU = [
+    'Краб', 'Мурлок', 'Скорпион', 'Кабан', 'Орёл',
+    'Каменный голем', 'Сатир', 'Послушник', 'Зомби', 'Дреней-вождь',
+    'Заводной гоблин', 'Сирена наг', 'Коатль', 'Тускар', 'Кентавр',
+    'Саламандра', 'Мясной голем', 'Метатель грязи', 'Гигантский паук', 'Черепаха-дракон',
+    'Гиппогриф', 'Мамонт', 'Совиный медведь', 'Призрак', 'Суккуб',
+    'Мирмидон наг', 'Страж ужаса', 'Адская пушка', 'Ледяной змей', 'Магнатавр',
+    'Лорд Легиона',
+  ];
+
+  const WAVES = RAW.waves.map((w, idx) => ({
+    wave: w.wave,
+    unitId: w.unitId,
+    name: w.name,
+    nameRu: WAVE_NAMES_RU[idx] || w.name,
+    isBoss: !!w.isBoss,
+    isAir: !!w.isAir,
+    isRanged: !!w.isRanged,
+    isEndless: !!w.isEndless,
+    radius: Math.max(24, Math.min(70, Math.round((w.stats.collision || 15) * 2))),
+    stats: Object.assign({}, w.stats),
+    abilities: w.abilities || [],
+    classic1x: Object.assign({}, w.classic1x),
+    scale3x: Object.assign({}, w.scale3x),
+    oze: Object.assign({}, w.oze),
+  }));
+
+  // ---------------------------------------------------------------- экономика (висп, дерево, фермы)
+  const ECONOMY = {
+    wispCost: RAW.economy.wisp.goldCost || 50,
+    wispMax: RAW.economy.wisp.maxCount || 10,
+    wispBaseHarvest: RAW.economy.wisp.baseHarvest || 2,
+    wispCycleSec: 4,
+    maxRoundLumberTime: 75,
+    minRoundLumberTime: 20,
+    lumberUpgrades: RAW.economy.lumberUpgrades.slice(),
+    farms: RAW.economy.farms.slice(),
+    kingRef: RAW.economy.king,
+  };
+
+  return {
+    ENABLED_RACES,
+    GRID,
+    DT,
+    ARMOR,
+    ATTACK,
+    COMBAT,
+    SCALES,
+    RACES,
+    RACE_BY_ID,
+    FIGHTERS,
+    PROPHET,
+    MERCS,
+    MERC_BY_ID,
+    WAVES,
+    ECONOMY,
+  };
 })();
 if (typeof module !== 'undefined') module.exports = Balance;

@@ -1,630 +1,1378 @@
-// Застава — ядро игры 1×1 в духе lane tower defense (без графики). Работает в браузере и в Node.
-// Внутренние имена исторические: shops = башни, buyers = враги, desire = здоровье, wallet = награда,
-// council/trust = Король и его здоровье, intrigues = наёмники, influence = кристаллы, conn = шахты.
+// Застава — детерминированный 2D автобатлер в духе Warcraft III: Legion TD Mega.
+// Работает и в браузере (глобальный Core), и в Node (module.exports).
 const Core = (function () {
   'use strict';
   const EPS = 1e-9;
 
-  const { ARMOR, ATTACK, BAL } = typeof Balance !== 'undefined' ? Balance : require('./data/balance.js');
-  const TYPES = Object.keys(BAL.shops);
-  const INTR = Object.fromEntries(BAL.intrigues.map(i => [i.id, i]));
-  const DAYS = BAL.waves.days.length;
+  const B = typeof Balance !== 'undefined' ? Balance : require('./data/balance.js');
+  const {
+    GRID, DT, ARMOR, ATTACK, COMBAT, SCALES,
+    RACES, RACE_BY_ID, FIGHTERS, PROPHET, MERCS, MERC_BY_ID, WAVES, ECONOMY, ENABLED_RACES,
+  } = B;
+  const MAX_WAVES = WAVES.length; // 31
 
-  // ---------------------------------------------------------------- утилиты
-  function rand(g) { // mulberry32, состояние хранится в g.rs (сериализуемо)
-    g.rs = (g.rs + 0x6D2B79F5) | 0; let t = g.rs;
-    t = Math.imul(t ^ (t >>> 15), 1 | t); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  // ---------------------------------------------------------------- утилиты и PRNG
+  function rngStep(state) {
+    let s = (state + 0x6D2B79F5) | 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), 1 | t);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return { s, v: ((t ^ (t >>> 14)) >>> 0) / 4294967296 };
   }
-  // Характеристики башни с учётом выбранного улучшения (up: false | 'a' | 'b')
-  function stats(type, up) {
-    const S = BAL.shops[type];
-    return up && S.ups[up] ? Object.assign({ atk: S.atk }, S.ups[up]) : Object.assign({ atk: S.atk }, S.base);
+  function rand(g) {
+    const r = rngStep(g.rs);
+    g.rs = r.s;
+    return r.v;
   }
-  const cellPos = (col, row) => ({ x: col + 0.5, d: BAL.street.road / 2 + row - 0.5 });
-  // множитель урона атаки по броне врага
-  const vsArmor = (atk, bt) => ATTACK[atk].vs[BAL.buyers[bt].armor];
-  const mult = (bt, shopType) => BAL.shops[shopType].atk ? vsArmor(BAL.shops[shopType].atk, bt) : 0;
-  function allCells() {
-    const r = [];
-    for (let c = 0; c < BAL.street.length; c++) for (const s of [-1, 1]) for (let w = 1; w <= BAL.street.rows; w++) r.push({ col: c, side: s, row: w });
-    return r;
-  }
-  // здоровье врагов растёт всё быстрее: линейно плюс квадрат, чтобы поздние волны догоняли экономику
-  // hpMul — общий множитель здоровья всех врагов (0.7 = на 30% слабее)
-  const dayScale = d => (BAL.waves.hpMul || 1) * (1 + BAL.waves.desireGrowth * (d - 1) + (BAL.waves.desireQuad || 0) * (d - 1) * (d - 1));
-  const walletScale = d => 1 + BAL.waves.walletGrowth * (d - 1);
-
-  // groups: [{type,count,mul,intr}] -> пропорциональное чередование
-  function interleave(groups) {
-    const total = groups.reduce((a, g) => a + g.count, 0), taken = groups.map(() => 0), out = [];
-    for (let k = 0; k < total; k++) {
-      let best = -1, bv = Infinity;
-      groups.forEach((g, i) => { if (taken[i] < g.count) { const v = (taken[i] + 0.5) / g.count; if (v < bv) { bv = v; best = i; } } });
-      out.push(groups[best]); taken[best]++;
-    }
-    return out;
-  }
-  function makeBuyers(groups, day, interval, offset, from, k) {
-    const ds = dayScale(day) * (k || 1), ws = walletScale(day);
-    let t = offset;
-    return interleave(groups).map(g => {
-      const B = BAL.buyers[g.type], m = g.mul || 1;
-      const b = { type: g.type, spawn: t, speed: B.speed, desire: B.desire * ds * m, wallet: B.wallet * ws * m, from, intr: g.intr || null };
-      if (B.heal) b.heal = B.heal.hps * ds;
-      t += g.type === 'boss' ? BAL.waves.bossInterval : interval;
-      return b;
-    });
-  }
-  // Враги волны: обычная волна + наёмники соперника (from = индекс заказчика)
-  function dayBuyers(day, incoming, from, margin) {
-    const w = BAL.waves.days[day - 1];
-    let list = makeBuyers(w.groups.map(([type, count]) => ({ type, count })), day, w.iv || BAL.waves.interval, 0, null, w.k);
-    if (incoming && incoming.length) {
-      const front = [], back = [];
-      for (const id of incoming) for (const [type, count] of INTR[id].groups) {
-        const g = { type, count, mul: INTR[id].mul || 1, intr: id };
-        if (BAL.buyers[type].tauntPierce) front.push(g); else back.push(g);
-      }
-      const frontTotal = front.reduce((a, g) => a + g.count, 0);
-      if (frontTotal) {
-        const frontIv = frontTotal > 4 ? Math.max(0.32, Math.min(BAL.waves.interval, 6 / frontTotal)) : BAL.waves.interval;
-        list = list.concat(makeBuyers(front, day, frontIv, 0, from));
-      }
-      const backTotal = back.reduce((a, g) => a + g.count, 0);
-      if (backTotal) {
-        const backIv = backTotal > 4 ? Math.max(0.32, Math.min(BAL.waves.interval, 6 / backTotal)) : BAL.waves.interval;
-        list = list.concat(makeBuyers(back, day, backIv, 0.6, from));
-      }
-    }
-    list.sort((a, b) => a.spawn - b.spawn || (BAL.buyers[b.type].tauntPierce ? 1 : 0) - (BAL.buyers[a.type].tauntPierce ? 1 : 0));
-    list.forEach((b, i) => { b.id = i; if (margin) b.desire *= margin; });
-    return list;
-  }
-  function waveSummary(day) {
-    const w = BAL.waves.days[day - 1];
-    return { name: w.name || ('Волна ' + day), tag: w.tag || null, iv: w.iv || BAL.waves.interval, k: w.k || 1, groups: w.groups.map(([t, n]) => ({ type: t, count: n, desire: BAL.buyers[t].desire * dayScale(day) * (w.k || 1) })) };
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
   }
 
-  const FIRE_CD = { crossbow: 0.5, catapult: 1.0, stone: 0.7, mage: 0.6, frost: 0.6 };
-  const PROJ_SPEED = { crossbow: 16, catapult: 8.5, mage: 11, frost: 12 };
-  const PROJ_DUR = { crossbow: [0.10, 0.25], catapult: [0.20, 0.45], mage: [0.15, 0.30], frost: [0.15, 0.25] };
+  // Формула снижения урона от брони Warcraft III (0.06 за единицу брони)
+  function armorReduction(armor) {
+    if (armor >= 0) return 1 - (0.06 * armor) / (1 + 0.06 * armor);
+    return 2 - Math.pow(0.94, -armor);
+  }
+  function typeMultiplier(atkType, armorType) {
+    const row = COMBAT.damageMatrix[atkType];
+    if (!row) return 1;
+    const m = row[armorType];
+    return typeof m === 'number' ? m : 1;
+  }
+  function calcDamage(rawDmg, atkType, targetArmor, targetArmorType) {
+    return rawDmg * typeMultiplier(atkType, targetArmorType) * armorReduction(targetArmor);
+  }
 
-  // ---------------------------------------------------------------- симуляция поля
-  // Башня бьёт врага, который ближе всех к выходу и в зоне её дальности, и держит его,
-  // пока он не погибнет или не выйдет из зоны. Урон = rate × множитель атаки по броне × бонус знамён.
-  class Street {
-    constructor(shops, buyers, dt) {
-      this.dt = dt; this.L = BAL.street.length; this.t = 0;
-      this.shops = shops.map(sh => {
-        const st = stats(sh.type, sh.up), p = cellPos(sh.col, sh.row);
-        return { ref: sh, type: sh.type, st, x: p.x, lat: sh.side * p.d, d: p.d, rate: st.rate, range: st.range, dmgMul: 1, speedMul: 1, target: null, targets: [], dealt: 0, xin: 1, xout: -1,
-                 smokeT: 0, smokeAt: null, shotT: 0, shotN: 0, critAt: null,
-                 cd: 0, fireSeq: 0, lastFireKind: null, lastTargets: [] };
-      });
-      // знамёна не складываются: на башню действует самое сильное знамя рядом
-      for (const o of this.shops) {
-        if (o.st.aura) continue;
-        let dmg = 0, spd = 0;
-        for (const a of this.shops) if (a.st.aura && Math.sqrt((a.x - o.x) * (a.x - o.x) + (a.lat - o.lat) * (a.lat - o.lat)) <= a.st.aura.r + EPS) { dmg = Math.max(dmg, a.st.aura.dmg || 0); spd = Math.max(spd, a.st.aura.speed || 0); }
-        o.dmgMul += dmg; o.speedMul += spd;
+  function cellCenter(col, row) {
+    return {
+      x: col * GRID.cell + GRID.cell / 2,
+      y: GRID.buildY0 + row * GRID.cell + GRID.cell / 2,
+    };
+  }
+
+  function scaleCfg(scale) {
+    return SCALES[scale === 3 ? 3 : 1];
+  }
+
+  function mercUnlocked(m, wave) {
+    return wave >= m.unlockWave || (m.bossWaveEarlyUnlock != null && wave === m.bossWaveEarlyUnlock);
+  }
+
+  function unitAt(side, col, row) {
+    return side.units.find(u => u.col === col && u.row === row) || null;
+  }
+  function foodUsed(side) {
+    let sum = 0;
+    for (const u of side.units) sum += FIGHTERS[u.typeId].foodCost;
+    return sum;
+  }
+  function armyValue(side) {
+    let sum = 0;
+    for (const u of side.units) sum += FIGHTERS[u.typeId].cost.totalGold;
+    return sum;
+  }
+  function lumberPerSec(side) {
+    return (side.wisps * (ECONOMY.wispBaseHarvest + side.lumberLv)) / ECONOMY.wispCycleSec;
+  }
+  function kingState(side, cfg) {
+    return {
+      hp: side.kingHp,
+      maxHp: side.kingMaxHp,
+      regen: cfg.kingRegen + side.kingUpg.regen * cfg.kingUpgRegenStep,
+      dmgMin: cfg.kingDmgMin + side.kingUpg.atk * cfg.kingUpgAtkStep,
+      dmgMax: cfg.kingDmgMax + side.kingUpg.atk * cfg.kingUpgAtkStep,
+      cd: cfg.kingCd,
+      range: cfg.kingRange,
+      armor: cfg.kingArmor,
+      healsLeft: side.healsLeft,
+      healPct: cfg.healPct,
+    };
+  }
+  function refund(g, unit) {
+    const cur = unit.spentWave === g.wave ? (unit.spentAmount || 0) : (unit.builtWave === g.wave ? unit.invested : 0);
+    const older = Math.max(0, unit.invested - cur);
+    return cur + Math.floor(older / 2);
+  }
+  function waveSummary(waveNum, scale) {
+    const w = WAVES[clamp(waveNum - 1, 0, MAX_WAVES - 1)];
+    const cfg = scaleCfg(scale);
+    const count = cfg.id === 3 ? w.scale3x.count : w.classic1x.count;
+    return {
+      wave: w.wave,
+      unitId: w.unitId,
+      name: w.name,
+      nameRu: w.nameRu,
+      isBoss: w.isBoss,
+      isAir: w.isAir,
+      isRanged: w.isRanged,
+      isEndless: w.isEndless,
+      count,
+      bounty: w.classic1x.bounty,
+      clearBonus: w.oze.clearBonus * cfg.clearBonusMul,
+      recommendedValue: Math.round(w.oze.recommendedValue * (cfg.id === 3 ? 0.35 : 0.12)),
+      stats: w.stats,
+    };
+  }
+
+  // ---------------------------------------------------------------- Арена боя (живой 2D-автобатлер)
+  const PROJ_SPEED = {
+    pierce: 980,
+    normal: 850,
+    magic: 900,
+    siege: 740,
+    chaos: 920,
+    hero: 1200,
+  };
+
+  function isTrueMelee(range) { return range <= 128; }
+  function isReachMelee(range) { return range > 128 && range <= 200; }
+
+  class Arena {
+    constructor(placedUnits, waveNum, incomingMercIds, kingSt, cfg, waveSeed) {
+      this.wave = waveNum;
+      this.cfg = cfg || SCALES[1];
+      this.dt = DT;
+      this.t = 0;
+      this.W = GRID.width;
+      this.H = GRID.height;
+      // Независимый локальный PRNG с одинаковым сидом для обеих линий одной волны —
+      // гарантирует точную зеркальность в P2P-мультиплеере!
+      this.rs = ((waveSeed >>> 0) ^ Math.imul(waveNum, 2654435761)) >>> 0;
+      if (!this.rs) this.rs = 1337;
+
+      this.nextUid = 1;
+      this.nextProjId = 1;
+      this.nextFxId = 1;
+      this.units = [];
+      this.projs = [];
+      this.fx = [];
+      this.kills = 0;
+      this.leaks = 0;
+      this.goldEarned = 0;
+      this.healsUsed = 0;
+      this.kingDmgTaken = 0;
+      this.defendersAlive = 0;
+      this.attackersAlive = 0;
+
+      // 1. Оживляем защитников на исходных клетках сетки
+      const sortedPlaced = placedUnits.slice().sort((a, b) => (a.row - b.row) || (a.col - b.col) || ((a.id || 0) - (b.id || 0)));
+      for (const pu of sortedPlaced) {
+        const f = FIGHTERS[pu.typeId];
+        if (!f) continue;
+        const pos = cellCenter(pu.col, pu.row);
+        const s = f.stats;
+        const u = {
+          id: this.nextUid++,
+          refId: pu.id || 0,
+          team: 0,
+          kind: 'fighter',
+          typeId: f.id,
+          name: f.nameRu,
+          x: pos.x,
+          y: pos.y,
+          r: f.radius,
+          hp: s.hp,
+          maxHp: s.hp,
+          hpRegen: s.hpRegen || 0,
+          armor: s.armor,
+          armorType: s.armorType,
+          dmgMin: s.damageMin,
+          dmgMax: s.damageMax,
+          attackType: s.attackType,
+          attackCd: s.attackCooldown > 0 ? s.attackCooldown : 1,
+          range: s.range,
+          isRanged: s.range > 200,
+          isFlying: !!s.isFlying,
+          moveSpeed: s.moveSpeed > 0 ? s.moveSpeed : 270,
+          splash: s.splash || null,
+          bounce: s.bounce || null,
+          isBoss: false,
+          immovable: false,
+          bounty: 0,
+          mana: f.id === 'h00X' ? 0 : (f.id === 'h11Y' ? 0 : (s.manaStart || 0)),
+          maxMana: f.id === 'h00X' ? 9 : (f.id === 'h11Y' ? 4 : (s.mana || 0)),
+          surgeCd: 0,
+          cd: 0,
+          targetId: 0,
+          auraDmgMul: 1,
+          auraRegen: 0,
+          slowMul: 1,
+          slowT: 0,
+          poisonDps: 0,
+          poisonT: 0,
+          withdrawUsed: false,
+          withdrawT: 0,
+          hitT: 0,
+          alive: true,
+          leaked: false,
+          fromMerc: false,
+          dealt: 0,
+        };
+        this.units.push(u);
       }
-      for (const s of this.shops) if (s.rate > 0 && s.range > s.d) { const h = Math.sqrt(s.range * s.range - s.d * s.d); s.xin = s.x - h; s.xout = s.x + h; }
-      this.pending = buyers.slice().sort((a, b) => a.spawn - b.spawn || a.id - b.id);
-      this.pi = 0; this.active = []; this.income = 0; this.unmet = 0; this.comp = 0; this.sat = 0;
-      this.projs = []; this.impacts = []; this.projId = 0; this.fxId = 0;
+
+      // 2. Король — неподвижная финальная линия обороны
+      this.king = {
+        id: this.nextUid++,
+        refId: 0,
+        team: 0,
+        kind: 'king',
+        typeId: 'king',
+        name: 'Король',
+        x: GRID.kingX,
+        y: GRID.kingY,
+        r: GRID.kingRadius,
+        hp: kingSt.hp,
+        maxHp: kingSt.maxHp,
+        hpRegen: kingSt.regen,
+        armor: kingSt.armor,
+        armorType: 'hero',
+        dmgMin: kingSt.dmgMin,
+        dmgMax: kingSt.dmgMax,
+        attackType: 'hero',
+        attackCd: kingSt.cd,
+        range: kingSt.range,
+        isRanged: true,
+        isFlying: false,
+        moveSpeed: 0,
+        splash: null,
+        bounce: null,
+        isBoss: false,
+        immovable: true,
+        bounty: 0,
+        mana: 0,
+        maxMana: 0,
+        surgeCd: 0,
+        cd: 0,
+        targetId: 0,
+        auraDmgMul: 1,
+        auraRegen: 0,
+        slowMul: 1,
+        slowT: 0,
+        poisonDps: 0,
+        poisonT: 0,
+        withdrawUsed: false,
+        withdrawT: 0,
+        hitT: 0,
+        alive: kingSt.hp > 0,
+        leaked: false,
+        fromMerc: false,
+        healsLeft: kingSt.healsLeft,
+        healPct: kingSt.healPct,
+        dealt: 0,
+      };
+      this.units.push(this.king);
+
+      // 3. Очередь врагов: крипы волны + наёмники соперника
+      this.pending = [];
+      const w = WAVES[clamp(waveNum - 1, 0, MAX_WAVES - 1)];
+      const waveCount = this.cfg.id === 3 ? w.scale3x.count : w.classic1x.count;
+      const colsPerRow = Math.min(8, Math.max(1, Math.ceil(Math.sqrt(waveCount * 2.2))));
+      const xSpan = 832; // [96..928]
+      for (let i = 0; i < waveCount; i++) {
+        const col = i % colsPerRow;
+        const row = Math.floor(i / colsPerRow);
+        const x = colsPerRow === 1 ? this.W / 2 : 96 + (col / (colsPerRow - 1)) * xSpan;
+        const y = clamp(GRID.spawnTop + row * 48 + (col % 2) * 14, w.radius, GRID.spawnBot + 40);
+        this.pending.push({
+          spawn: i * this.cfg.spawnIv,
+          kind: 'creep',
+          typeId: w.unitId,
+          name: w.nameRu,
+          stats: w.stats,
+          radius: w.radius,
+          bounty: w.classic1x.bounty,
+          isBoss: w.isBoss,
+          fromMerc: false,
+          x,
+          y,
+        });
+      }
+
+      if (incomingMercIds && incomingMercIds.length) {
+        const front = [];
+        const back = [];
+        for (const mid of incomingMercIds) {
+          const m = MERC_BY_ID[mid];
+          if (!m) continue;
+          if (m.stats.range > 200) back.push(m); else front.push(m);
+        }
+        front.forEach((m, idx) => {
+          const slot = (idx % 6);
+          const x = 180 + slot * 130;
+          const y = 260 + Math.floor(idx / 6) * 44;
+          this.pending.push({
+            spawn: 0.05 + idx * 0.08,
+            kind: 'merc',
+            typeId: m.id,
+            name: m.nameRu,
+            stats: m.stats,
+            radius: m.radius,
+            bounty: m.bounty,
+            isBoss: false,
+            fromMerc: true,
+            x,
+            y,
+          });
+        });
+        back.forEach((m, idx) => {
+          const slot = (idx % 6);
+          const x = 220 + slot * 116;
+          const y = 90 + Math.floor(idx / 6) * 44;
+          this.pending.push({
+            spawn: 0.45 + idx * 0.1,
+            kind: 'merc',
+            typeId: m.id,
+            name: m.nameRu,
+            stats: m.stats,
+            radius: m.radius,
+            bounty: m.bounty,
+            isBoss: false,
+            fromMerc: true,
+            x,
+            y,
+          });
+        });
+      }
+
+      this.pending.sort((a, b) => a.spawn - b.spawn || (a.fromMerc ? 1 : 0) - (b.fromMerc ? 1 : 0));
+      this.pi = 0;
+      this.recountAlive();
     }
-    finished() { return this.pi >= this.pending.length && this.active.length === 0; }
-    // щитоносец снижает получаемый колющий урон
-    hitMul(s, b) {
-      const m = vsArmor(s.st.atk, b.type);
-      const tp = BAL.buyers[b.type].tauntPierce;
-      return s.st.atk === 'pierce' && tp ? m * tp.dmgMul : m;
+
+    rand() {
+      const r = rngStep(this.rs);
+      this.rs = r.s;
+      return r.v;
     }
-    // brittle — «хрупкость» от снежной башни; wardMul — защита от осадного командира
-    hurt(s, b, dmg) { if (b.left <= EPS) return; dmg *= (1 + (b.brittle || 0)) * (b.wardMul || 1); b.left -= dmg; b.hitT = 0.12; b.hit = true; s.dealt += dmg; }
+
+    recountAlive() {
+      let def = 0;
+      let atk = 0;
+      for (const u of this.units) {
+        if (!u.alive) continue;
+        if (u.team === 0 && u.kind === 'fighter') def++;
+        else if (u.team === 1) atk++;
+      }
+      this.defendersAlive = def;
+      this.attackersAlive = atk;
+    }
+
+    inAttackRange(u, v) {
+      if (!u.alive || !v.alive) return false;
+      const dist = Math.hypot(v.x - u.x, v.y - u.y);
+      if (u.kind === 'king') {
+        const leakOk = v.y >= GRID.kingEngageY || this.defendersAlive === 0;
+        return leakOk && dist <= u.range + u.r + v.r;
+      }
+      if (!u.isRanged) {
+        const gap = isTrueMelee(u.range) ? 24 : 65;
+        return dist <= u.r + v.r + gap;
+      }
+      return dist <= u.range + u.r + v.r;
+    }
+
+    finished() {
+      if (this.king.hp <= EPS) return true;
+      if (this.pi >= this.pending.length && this.attackersAlive === 0) return true;
+      if (this.t >= 180) return true;
+      return false;
+    }
+
+    pushFx(obj) {
+      obj.id = this.nextFxId++;
+      obj.t = this.t;
+      this.fx.push(obj);
+    }
+
+    spawnAttacker(spec) {
+      const s = spec.stats;
+      const u = {
+        id: this.nextUid++,
+        refId: 0,
+        team: 1,
+        kind: spec.kind,
+        typeId: spec.typeId,
+        name: spec.name,
+        x: clamp(spec.x, spec.radius, this.W - spec.radius),
+        y: clamp(spec.y, spec.radius, this.H - spec.radius),
+        r: spec.radius,
+        hp: s.hp,
+        maxHp: s.hp,
+        hpRegen: s.hpRegen || 0,
+        armor: s.armor,
+        armorType: s.armorType,
+        dmgMin: s.damageMin,
+        dmgMax: s.damageMax,
+        attackType: s.attackType,
+        attackCd: s.attackCooldown > 0 ? s.attackCooldown : 1,
+        range: s.range,
+        isRanged: s.range > 200,
+        isFlying: !!s.isFlying,
+        moveSpeed: s.moveSpeed > 0 ? s.moveSpeed : 270,
+        splash: s.splash || null,
+        bounce: s.bounce || null,
+        isBoss: !!spec.isBoss,
+        immovable: false,
+        bounty: spec.bounty || 0,
+        mana: 0,
+        maxMana: 0,
+        surgeCd: 0,
+        cd: 0,
+        targetId: 0,
+        auraDmgMul: 1,
+        auraRegen: 0,
+        slowMul: 1,
+        slowT: 0,
+        poisonDps: 0,
+        poisonT: 0,
+        withdrawUsed: false,
+        withdrawT: 0,
+        hitT: 0,
+        alive: true,
+        leaked: false,
+        fromMerc: !!spec.fromMerc,
+        dealt: 0,
+      };
+      this.units.push(u);
+    }
+
+    applyHit(attacker, target, rawDmg, atkType, isCrit, opts) {
+      if (!target || !target.alive) return 0;
+      if (target.withdrawT > 0) return 0;
+      const dmg = calcDamage(rawDmg, atkType, target.armor, target.armorType);
+      target.hp -= dmg;
+      target.hitT = 0.14;
+      if (attacker) attacker.dealt += dmg;
+
+      if (target.kind === 'king') {
+        this.kingDmgTaken += dmg;
+        if (attacker && attacker.team === 1 && !attacker.leaked) {
+          attacker.leaked = true;
+          this.leaks++;
+        }
+      }
+
+      if (opts && opts.frostSlow) {
+        target.slowMul = Math.min(target.slowMul, 0.75);
+        target.slowT = Math.max(target.slowT, 2.0);
+      }
+      if (opts && opts.poison) {
+        target.poisonDps = Math.max(target.poisonDps, 18);
+        target.poisonT = Math.max(target.poisonT, 3.0);
+      }
+
+      if (isCrit) {
+        this.pushFx({ kind: 'crit', x: target.x, y: target.y - target.r - 12, v: Math.round(dmg) });
+      }
+
+      if (target.hp <= EPS) {
+        target.hp = 0;
+        target.alive = false;
+        if (target.team === 1) {
+          this.kills++;
+          if (target.bounty > 0) {
+            this.goldEarned += target.bounty;
+            this.pushFx({ kind: 'gold', x: target.x, y: target.y - target.r, v: target.bounty });
+          }
+        }
+      }
+      return dmg;
+    }
+
     step() {
-      const dt = this.dt, ev = [], act = this.active;
+      const dt = this.dt;
+      const rush = this.t > 120;
+
+      // 1. Спавн подходящих врагов
       while (this.pi < this.pending.length && this.pending[this.pi].spawn <= this.t + EPS) {
-        const b = this.pending[this.pi++];
-        b.x = b.speed * (this.t - b.spawn); b.left = b.desire; b.state = 'walking'; b.burnT = 0; b.burnDps = 0; b.burnSource = null; b.smoked = false;
-        b.slow = 1; b.slowT = 0; b.brittle = 0; b.brittleT = 0; b.hitT = 0; b.hit = false; b.inFlight = 0;
-        act.push(b);
+        this.spawnAttacker(this.pending[this.pi++]);
       }
-      for (const b of act) {
-        b.haste = 1; b.wardMul = 1;
-        if (b.slowT > 0) { b.slowT = Math.max(0, b.slowT - dt); if (b.slowT <= EPS) { b.slowT = 0; b.slow = 1; } } else { b.slow = 1; }
-        if (b.brittleT > 0) { b.brittleT = Math.max(0, b.brittleT - dt); if (b.brittleT <= EPS) { b.brittleT = 0; b.brittle = 0; } } else { b.brittle = 0; }
-        if (b.brittleNext) { b.brittle = Math.max(b.brittle, b.brittleNext); b.brittleT = Math.max(b.brittleT, dt); b.brittleNext = 0; }
-        if (b.hitT > 0) { b.hitT = Math.max(0, b.hitT - dt); if (b.hitT <= EPS) { b.hitT = 0; b.hit = false; } } else { b.hit = false; }
+
+      const byId = new Map();
+      for (const u of this.units) if (u.alive) byId.set(u.id, u);
+
+      // 2. Сброс и расчёт аур, статусов, Withdraw и автолечения Короля
+      for (const u of this.units) {
+        if (!u.alive) continue;
+        u.auraDmgMul = 1;
+        u.auraRegen = 0;
+        if (u.hitT > 0) u.hitT = Math.max(0, u.hitT - dt);
+        if (u.surgeCd > 0) u.surgeCd = Math.max(0, u.surgeCd - dt);
+        if (u.withdrawT > 0) u.withdrawT = Math.max(0, u.withdrawT - dt);
+        if (u.slowT > 0) {
+          u.slowT = Math.max(0, u.slowT - dt);
+          if (u.slowT <= EPS) { u.slowT = 0; u.slowMul = 1; }
+        }
       }
-      const triggerSmoke = (b) => {
-        if (b.smoked) return;
-        const B = BAL.buyers[b.type];
-        if (!B.smoke) return;
-        b.smoked = true;
-        let best = null, bestIdx = -1, bestCost = -1, bestId = -1;
-        const pick = (requireUnsmoked) => {
-          for (let i = 0; i < this.shops.length; i++) {
-            const s = this.shops[i];
-            if (s.rate <= 0) continue;
-            if (requireUnsmoked && s.smokeT > EPS) continue;
-            const cost = s.ref.invested || BAL.shops[s.type].cost;
-            const id = s.ref.id || 0;
-            if (cost > bestCost || (cost === bestCost && (id > bestId || (id === bestId && i > bestIdx)))) {
-              best = s; bestIdx = i; bestCost = cost; bestId = id;
+
+      // Ауры союзников и наёмников
+      for (const a of this.units) {
+        if (!a.alive) continue;
+        if (a.typeId === 'h00P' || a.typeId === 'h00Z') {
+          const bonus = a.typeId === 'h00Z' ? 0.12 : 0.07;
+          for (const u of this.units) {
+            if (!u.alive || u.team !== 0 || u.kind !== 'fighter') continue;
+            if (Math.hypot(u.x - a.x, u.y - a.y) <= 500) {
+              u.auraDmgMul = Math.max(u.auraDmgMul, 1 + bonus);
             }
           }
-        };
-        pick(true);
-        if (!best) pick(false);
-        if (best) { best.smokeT = Math.max(best.smokeT, B.smoke.dur); best.smokeAt = this.t; }
-      };
-      // ауры врагов (до стрельбы, чтобы башни сразу видели wardMul) и дым на подходе
-      for (const b of act) {
-        if (b.left <= EPS) continue;
-        const B = BAL.buyers[b.type];
-        if (B.haste) for (const o of act) if (o !== b && o.left > EPS && Math.abs(o.x - b.x) <= B.haste.r) o.haste = Math.max(o.haste, B.haste.mul);
-        if (B.ward) for (const o of act) if (o !== b && o.left > EPS && Math.abs(o.x - b.x) <= B.ward.r) o.wardMul = Math.min(o.wardMul, B.ward.dmgMul);
-        if (B.smoke && !b.smoked && b.x >= B.smoke.atX) triggerSmoke(b);
-      }
-      const applyBurn = (b, st, s) => {
-        const dps = st.burn.dps * s.dmgMul;
-        if (dps >= b.burnDps || b.burnT <= EPS) { b.burnDps = dps; b.burnSource = s; }
-        b.burnT = Math.max(b.burnT, st.burn.t);
-      };
-      const applySlow = (b, val, dur) => {
-        if (val < b.slow - EPS) { b.slow = val; b.slowT = dur; }
-        else if (Math.abs(val - b.slow) <= EPS) { b.slowT = Math.max(b.slowT, dur); }
-      };
-      const applyBrittle = (b, val, dur) => {
-        if (val > b.brittle + EPS) { b.brittle = val; b.brittleT = dur; }
-        else if (Math.abs(val - b.brittle) <= EPS) { b.brittleT = Math.max(b.brittleT, dur); }
-      };
-      // Фаза 1: полёт и прилёт снарядов (до стрельбы башен)
-      const keptProjs = [];
-      for (const pr of this.projs) {
-        pr.t += dt;
-        if (pr.tg && pr.tg.state === 'walking') pr.hitX = pr.tg.x;
-        if (pr.t + EPS < pr.dur) { keptProjs.push(pr); continue; }
-        if (pr.tg) pr.tg.inFlight = Math.max(0, (pr.tg.inFlight || 0) - pr.estDmg);
-        const s = pr.shop, st = s.st;
-        if (pr.tg && pr.tg.state === 'walking' && pr.tg.left > EPS) {
-          const execMul = (st.execute && pr.tg.left < pr.tg.desire * st.execute.below) ? st.execute.mult : 1;
-          const critMul = pr.isCrit ? st.crit.mult : 1;
-          this.hurt(s, pr.tg, pr.shotDmg * this.hitMul(s, pr.tg) * execMul * critMul);
-          if (st.slow) applySlow(pr.tg, st.slow, pr.fireCd + 0.3);
-          if (st.brittle) applyBrittle(pr.tg, st.brittle, pr.fireCd + 0.3);
-          if (st.burn) applyBurn(pr.tg, st, s);
-          if (pr.isCrit) s.critAt = this.t;
-        }
-        if (st.splash) {
-          for (const o of act) if (o !== pr.tg && o.left > EPS && Math.abs(o.x - pr.hitX) <= st.splash.r) {
-            this.hurt(s, o, pr.shotDmg * st.splash.k * this.hitMul(s, o));
-            if (st.burn && st.burnAll) applyBurn(o, st, s);
+        } else if (a.typeId === 'h04V') {
+          for (const u of this.units) {
+            if (!u.alive || u.team !== 1) continue;
+            if (Math.hypot(u.x - a.x, u.y - a.y) <= 300) {
+              u.auraDmgMul = Math.max(u.auraDmgMul, 1.08);
+            }
+          }
+        } else if (a.typeId === 'h04T' || a.typeId === 'h05B') {
+          const reg = a.typeId === 'h05B' ? 10 : 3;
+          for (const u of this.units) {
+            if (!u.alive || u.team !== 1) continue;
+            if (Math.hypot(u.x - a.x, u.y - a.y) <= 300) {
+              u.auraRegen = Math.max(u.auraRegen, reg);
+            }
+          }
+        } else if (a.typeId === 'h05A') {
+          // Инфернал: аура пламени (20 маг. урона/с ближайшим защитникам)
+          for (const u of this.units) {
+            if (!u.alive || u.team !== 0 || u.kind !== 'fighter') continue;
+            if (Math.hypot(u.x - a.x, u.y - a.y) <= 160) {
+              this.applyHit(a, u, 20 * dt, 'magic', false, null);
+            }
           }
         }
-        this.impacts.push({ id: ++this.fxId, kind: pr.kind, x: pr.hitX, tgId: pr.tg ? pr.tg.id : 0, r: pr.splashR, fire: pr.br === 'a', isCrit: pr.isCrit, t: this.t });
+      }
+
+      // Реген, яд, Withdraw (Doomsday Machine) и автолечение Короля
+      for (const u of this.units) {
+        if (!u.alive) continue;
+        const totalRegen = (u.hpRegen || 0) + (u.auraRegen || 0);
+        if (totalRegen > 0 && u.hp < u.maxHp) {
+          u.hp = Math.min(u.maxHp, u.hp + totalRegen * dt);
+        }
+        if (u.poisonT > 0) {
+          u.poisonT = Math.max(0, u.poisonT - dt);
+          this.applyHit(null, u, u.poisonDps * dt, 'magic', false, null);
+          if (u.poisonT <= EPS) { u.poisonT = 0; u.poisonDps = 0; }
+        }
+        if (u.alive && u.typeId === 'h00V' && !u.withdrawUsed && u.hp <= u.maxHp * 0.15) {
+          u.withdrawUsed = true;
+          u.withdrawT = 2.0;
+          this.pushFx({ kind: 'withdraw', x: u.x, y: u.y, r: u.r * 1.45 });
+        }
+      }
+
+      if (this.king.alive && this.king.healsLeft > 0 && this.king.hp <= this.king.maxHp * 0.25) {
+        this.king.healsLeft--;
+        this.healsUsed++;
+        this.king.hp = Math.min(this.king.maxHp, this.king.hp + this.king.maxHp * this.king.healPct);
+        this.pushFx({ kind: 'heal', x: this.king.x, y: this.king.y, r: this.king.r * 1.9 });
+      }
+
+      // 3. Полёт и попадание снарядов (урон наносится строго в тик прилёта)
+      const keptProjs = [];
+      for (const p of this.projs) {
+        p.t += dt;
+        const tg = byId.get(p.tgId);
+        if (tg && tg.alive) { p.tx = tg.x; p.ty = tg.y; }
+        const frac = p.dur > 0 ? Math.min(1, p.t / p.dur) : 1;
+        p.x = p.x0 + (p.tx - p.x0) * frac;
+        p.y = p.y0 + (p.ty - p.y0) * frac;
+        if (p.t + EPS < p.dur) {
+          keptProjs.push(p);
+          continue;
+        }
+        const atk = byId.get(p.atkId) || null;
+        if (tg && tg.alive) {
+          this.applyHit(atk, tg, p.dmg, p.atkType, p.isCrit, { frostSlow: p.frostSlow, poison: p.poison });
+        }
+        if (p.splash) {
+          const sr = p.splash.r || 140;
+          const sk = p.splash.k || 0.5;
+          for (const o of this.units) {
+            if (!o.alive || o.team !== p.targetTeam || (tg && o.id === tg.id)) continue;
+            if (Math.hypot(o.x - p.tx, o.y - p.ty) <= sr) {
+              this.applyHit(atk, o, p.dmg * sk, p.atkType, false, null);
+            }
+          }
+          this.pushFx({ kind: 'splash', x: p.tx, y: p.ty, r: sr, atkType: p.atkType });
+        }
+        if (p.bounce && p.bounce.left > 0 && tg) {
+          let best = null;
+          let bd = p.bounce.area || 300;
+          for (const o of this.units) {
+            if (!o.alive || o.team !== p.targetTeam || o.id === tg.id) continue;
+            const d = Math.hypot(o.x - p.tx, o.y - p.ty);
+            if (d <= bd) { bd = d; best = o; }
+          }
+          if (best) {
+            this.applyHit(atk, best, p.dmg * (1 - (p.bounce.damageLoss || 0.3)), p.atkType, false, null);
+          }
+        }
       }
       this.projs = keptProjs;
-      this.impacts = this.impacts.filter(imp => this.t - imp.t <= 0.5 + EPS);
-      // Фаза 2: стрельба башен с перезарядкой cd и учётом урона в полёте (inFlight)
-      for (const s of this.shops) {
-        s.targets = [];
-        if (s.rate <= 0) continue;
-        if (s.smokeT > 0) { s.smokeT = Math.max(0, s.smokeT - dt); if (s.smokeT <= EPS) s.smokeT = 0; continue; }
-        s.cd = Math.max(0, s.cd - dt);
-        const baseFireCd = FIRE_CD[s.type] || 0.6;
-        const fireCd = baseFireCd / (s.speedMul || 1);
-        const shotDmg = s.rate * s.dmgMul * baseFireCd;
-        const inR = b => b.left > EPS && b.x >= s.xin && b.x <= s.xout;
-        const st = s.st;
-        if (st.aoe) { // бьёт всех в зоне
-          const hitList = [];
-          for (const b of act) if (inR(b)) hitList.push(b);
-          s.targets = hitList;
-          if (hitList.length && s.cd <= EPS) {
-            s.cd = fireCd; s.fireSeq++;
-            s.lastFireKind = s.type === 'frost' ? 'frostRing' : 'slam';
-            s.lastTargets = hitList.slice();
-            for (const b of hitList) {
-              this.hurt(s, b, shotDmg * this.hitMul(s, b));
-              if (st.slow) applySlow(b, st.slow, baseFireCd + 0.3);
-              if (st.brittle) applyBrittle(b, st.brittle, baseFireCd + 0.3);
-            }
+
+      this.recountAlive();
+
+      // 4. Выбор целей (аггро: сначала те, кто уже в досягаемости атаки)
+      const pickTarget = u => {
+        if (u.kind === 'king') {
+          let best = null;
+          let bd = Infinity;
+          for (const v of this.units) {
+            if (!v.alive || v.team !== 1) continue;
+            if (!this.inAttackRange(u, v)) continue;
+            const d = Math.hypot(v.x - u.x, v.y - u.y);
+            if (d < bd || (d === bd && v.y > best.y)) { bd = d; best = v; }
           }
-          if (st.kb) { // молот правосудия: раз в несколько секунд отбрасывает всех назад (кроме вожаков)
-            s.kbT = (s.kbT || 0) + dt;
-            if (s.targets.length && s.kbT >= st.kb.every) {
-              s.kbT = 0; s.kbAt = this.t;
-              for (const b of s.targets) if (b.type !== 'boss' && b.type !== 'golem' && (b.kbN || 0) < 3) { b.kbN = (b.kbN || 0) + 1; b.x = Math.max(0, b.x - st.kb.dist); }
-            }
-          }
-          continue;
+          return best;
         }
-        const aliveForTarget = b => inR(b) && b.left - (b.inFlight || 0) > EPS;
-        let tg = null;
-        if (st.atk === 'pierce') { // щитоносец перехватывает колющий огонь
-          let tpAlive = null, tpAny = null;
-          for (const b of act) if (inR(b) && BAL.buyers[b.type].tauntPierce) {
-            if (aliveForTarget(b) && (!tpAlive || b.x > tpAlive.x || (b.x === tpAlive.x && b.id < tpAlive.id))) tpAlive = b;
-            if (!tpAny || b.x > tpAny.x || (b.x === tpAny.x && b.id < tpAny.id)) tpAny = b;
+        if (u.team === 0) {
+          let bestIn = null;
+          let bdIn = Infinity;
+          let bestAny = null;
+          let bdAny = Infinity;
+          for (const v of this.units) {
+            if (!v.alive || v.team !== 1) continue;
+            const d = Math.hypot(v.x - u.x, v.y - u.y);
+            if (this.inAttackRange(u, v)) {
+              if (d < bdIn || (d === bdIn && v.y > bestIn.y)) { bdIn = d; bestIn = v; }
+            }
+            if (d < bdAny || (d === bdAny && v.y > bestAny.y)) { bdAny = d; bestAny = v; }
           }
-          tg = tpAlive || tpAny;
+          return bestIn || bestAny;
         }
-        if (!tg) {
-          if (s.target && s.target.state === 'walking' && aliveForTarget(s.target)) {
-            tg = s.target;
-          } else {
-            for (const b of act) if (aliveForTarget(b) && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
+        // team === 1 (крип или наёмник)
+        if (this.defendersAlive === 0) {
+          return this.king.alive ? this.king : null;
+        }
+        let bestIn = null;
+        let bdIn = Infinity;
+        let bestAny = null;
+        let bdAny = Infinity;
+        for (const v of this.units) {
+          if (!v.alive || v.team !== 0 || v.kind !== 'fighter') continue;
+          const d = Math.hypot(v.x - u.x, v.y - u.y);
+          if (this.inAttackRange(u, v)) {
+            if (d < bdIn || (d === bdIn && v.id < bestIn.id)) { bdIn = d; bestIn = v; }
           }
-          if (!tg) {
-            if (s.target && s.target.state === 'walking' && inR(s.target)) {
-              tg = s.target;
+          if (d < bdAny || (d === bdAny && v.id < bestAny.id)) { bdAny = d; bestAny = v; }
+        }
+        return bestIn || bestAny;
+      };
+
+      const targets = new Map();
+      const attacking = new Set();
+      for (const u of this.units) {
+        if (!u.alive) continue;
+        let tg = byId.get(u.targetId);
+        if (!tg || !tg.alive || tg.team === u.team || !this.inAttackRange(u, tg)) {
+          tg = pickTarget(u);
+          u.targetId = tg ? tg.id : 0;
+        }
+        if (tg) {
+          targets.set(u.id, tg);
+          if (this.inAttackRange(u, tg)) attacking.add(u.id);
+        }
+      }
+
+      // Помечаем прорвавшихся, если они добежали до зоны Короля без живых защитников
+      if (this.defendersAlive === 0) {
+        for (const u of this.units) {
+          if (u.alive && u.team === 1 && !u.leaked && u.y >= GRID.kingEngageY) {
+            u.leaked = true;
+            this.leaks++;
+          }
+        }
+      }
+
+      // 5. Движение + огибание флангов + жёсткие 2D-коллизии и стены
+      const aliveList = this.units.filter(u => u.alive);
+      for (const u of aliveList) {
+        if (u.immovable) continue;
+        const tg = targets.get(u.id);
+        if (tg && attacking.has(u.id)) continue;
+
+        let gx = tg ? tg.x : GRID.kingX;
+        let gy = tg ? tg.y : GRID.kingY;
+        let dx = gx - u.x;
+        let dy = gy - u.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 1e-4) continue;
+        dx /= dist;
+        dy /= dist;
+
+        // Если впереди на той же плоскости мешает другой юнит, ближние бойцы обходят его с фланга,
+        // а стена физически перекрывает обход со своей стороны.
+        if (!u.isRanged) {
+          let steerX = 0;
+          let steerY = 0;
+          for (const b of aliveList) {
+            if (b === u || b.isFlying !== u.isFlying) continue;
+            const bx = b.x - u.x;
+            const by = b.y - u.y;
+            const bd = Math.hypot(bx, by);
+            const blockDist = u.r + b.r + 22;
+            if (bd < 1e-4 || bd > blockDist) continue;
+            const dot = (bx * dx + by * dy) / bd;
+            if (dot <= 0.45) continue;
+            // Две касательные: выбираем ту, которая ближе к свободной от стен стороне (и дальше от блокировщика)
+            const px1 = -dy, py1 = dx;
+            const px2 = dy, py2 = -dx;
+            const s1 = (u.x + px1 * (u.r + 28));
+            const s2 = (u.x + px2 * (u.r + 28));
+            const w1 = (s1 < u.r || s1 > this.W - u.r) ? -1e6 : 0;
+            const w2 = (s2 < u.r || s2 > this.W - u.r) ? -1e6 : 0;
+            const sideSign = (u.x - b.x) * px1 + (u.y - b.y) * py1;
+            const score1 = w1 + (sideSign >= 0 ? 1 : -1) * 10 - Math.abs(s1 - this.W / 2) * 0.001;
+            const score2 = w2 + (sideSign < 0 ? 1 : -1) * 10 - Math.abs(s2 - this.W / 2) * 0.001;
+            const chosenX = score1 >= score2 ? px1 : px2;
+            const chosenY = score1 >= score2 ? py1 : py2;
+            const push = (1 - bd / blockDist) * 0.85;
+            steerX += chosenX * push;
+            steerY += chosenY * push;
+          }
+          const mx = dx + steerX;
+          const my = dy + steerY;
+          const md = Math.hypot(mx, my);
+          if (md > 1e-4) { dx = mx / md; dy = my / md; }
+        }
+
+        const sp = u.moveSpeed * (u.slowMul || 1) * (rush && u.team === 1 ? 1.5 : 1);
+        u.x += dx * sp * dt;
+        u.y += dy * sp * dt;
+      }
+
+      // Жёсткое разрешение пересечений (12 итераций) + зажим в стенки арены
+      for (let iter = 0; iter < 12; iter++) {
+        for (let i = 0; i < aliveList.length; i++) {
+          const a = aliveList[i];
+          for (let j = i + 1; j < aliveList.length; j++) {
+            const b = aliveList[j];
+            if (a.isFlying !== b.isFlying) continue;
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let dist = Math.hypot(dx, dy);
+            const minDist = a.r + b.r;
+            if (dist >= minDist) continue;
+            if (dist < 1e-6) {
+              const ang = ((a.id * 73 + b.id * 137) % 360) * Math.PI / 180;
+              dx = Math.cos(ang);
+              dy = Math.sin(ang);
+              dist = 1;
             } else {
-              for (const b of act) if (inR(b) && (!tg || b.x > tg.x || (b.x === tg.x && b.id < tg.id))) tg = b;
+              dx /= dist;
+              dy /= dist;
             }
+            const overlap = minDist - dist;
+            const wA = a.immovable ? 0 : (attacking.has(a.id) ? 0.25 : 1.0);
+            const wB = b.immovable ? 0 : (attacking.has(b.id) ? 0.25 : 1.0);
+            const sumW = wA + wB;
+            if (sumW <= EPS) continue;
+            const fA = wA / sumW;
+            const fB = wB / sumW;
+            a.x -= dx * overlap * fA;
+            a.y -= dy * overlap * fA;
+            b.x += dx * overlap * fB;
+            b.y += dy * overlap * fB;
           }
         }
-        s.target = tg;
-        if (!tg) continue;
-        s.targets.push(tg);
-        if (s.cd > EPS) continue;
-        s.cd = fireCd; s.fireSeq++;
-        if (st.chain) { // мгновенная цепная молния
-          const near = act.filter(o => o !== tg && o.left > EPS && Math.abs(o.x - tg.x) <= st.chain.r)
-            .sort((a, b) => Math.abs(a.x - tg.x) - Math.abs(b.x - tg.x) || a.id - b.id)
-            .slice(0, st.chain.n - 1);
-          const chainTargets = [tg].concat(near);
-          s.targets = chainTargets; s.lastFireKind = 'chain'; s.lastTargets = chainTargets.slice();
-          this.hurt(s, tg, shotDmg * this.hitMul(s, tg));
-          for (const o of near) this.hurt(s, o, shotDmg * st.chain.k * this.hitMul(s, o));
-          continue;
+        for (const u of aliveList) {
+          u.x = clamp(u.x, u.r, this.W - u.r);
+          u.y = clamp(u.y, u.r, this.H - u.r);
         }
+      }
+
+      // 6. Атаки и боевые способности (урон зависит от реальной позиции после коллизий)
+      for (const u of aliveList) {
+        const speedMul = (u.withdrawT > 0 ? 0.1 : 1) * (u.slowMul || 1);
+        u.cd = Math.max(0, u.cd - dt * speedMul);
+        const tg = targets.get(u.id);
+        if (!tg || !tg.alive) continue;
+        if (u.cd > EPS || !this.inAttackRange(u, tg)) continue;
+
+        u.cd = u.attackCd;
+        const baseDmg = u.dmgMin + this.rand() * (u.dmgMax - u.dmgMin);
+        let dmg = baseDmg * u.auraDmgMul * (rush && u.team === 1 ? 1.5 : 1);
         let isCrit = false;
-        if (st.crit) { s.shotN++; isCrit = (s.shotN % st.crit.every === 0); }
-        const kind = s.type === 'crossbow' ? 'bolt' : s.type === 'catapult' ? 'rock' : s.type === 'mage' ? 'orb' : 'shard';
-        const [minD, maxD] = PROJ_DUR[s.type] || [0.12, 0.28];
-        const spd = PROJ_SPEED[s.type] || 12;
-        const dist = Math.hypot(tg.x - s.x, s.d);
-        const dur = Math.max(minD, Math.min(maxD, dist / spd));
-        const estDmg = shotDmg * this.hitMul(s, tg) * (isCrit ? st.crit.mult : 1);
-        tg.inFlight = (tg.inFlight || 0) + estDmg;
-        const br = (s.ref.up || '')[0] || null;
-        s.lastFireKind = kind; s.lastTargets = [tg];
-        this.projs.push({ id: ++this.projId, shop: s, kind, tg, hitX: tg.x, t: 0, dur, shotDmg, estDmg, isCrit, br, splashR: st.splash ? st.splash.r : 0, fireCd: baseFireCd });
-      }
-      for (const b of act) if (b.burnT > 0 && b.left > EPS) {
-        const bdmg = b.burnDps * vsArmor('siege', b.type) * dt * (1 + (b.brittle || 0)) * (b.wardMul || 1);
-        b.left -= bdmg;
-        if (b.burnSource) b.burnSource.dealt += bdmg;
-        b.burnT -= dt;
-        if (b.burnT <= EPS) { b.burnT = 0; b.burnDps = 0; b.burnSource = null; }
-      }
-      for (const b of act) { // способности врагов
-        if (b.left <= EPS) continue;
-        const B = BAL.buyers[b.type];
-        if (B.regen) b.left = Math.min(b.desire, b.left + B.regen * b.desire * dt);
-        if (b.heal) for (const o of act) if (o !== b && o.left > EPS && Math.abs(o.x - b.x) <= B.heal.r) o.left = Math.min(o.desire, o.left + b.heal * dt);
-      }
-      const still = [];
-      for (const b of act) {
-        const B = BAL.buyers[b.type];
-        if (b.left <= EPS) {
-          if (B.smoke && !b.smoked && b.x >= B.smoke.minDeathX) triggerSmoke(b);
-          b.left = 0; b.state = 'satisfied'; this.income += b.wallet; this.sat++; ev.push({ k: 'sat', b }); continue;
+
+        // Способности Mech
+        if (u.typeId === 'h00W' && this.rand() < 0.27) {
+          dmg *= 4;
+          isCrit = true;
+        } else if (u.typeId === 'h00T' && !tg.isBoss && this.rand() < 0.03) {
+          dmg *= 60;
+          isCrit = true;
         }
-        // защита от бесконечной волны: после 4 минут враги бегут вперёд, не замедляясь
-        const rush = this.t > 240;
-        const sp = b.speed * (B.unslowable || rush ? 1 : b.slow) * (b.haste || 1) * (B.rage && b.left < b.desire * 0.5 ? B.rage : 1) * (rush ? 2 : 1);
-        b.x += sp * dt;
-        if (b.x >= this.L - EPS) { b.state = 'complainer'; this.comp++; this.unmet += b.left; ev.push({ k: 'comp', b }); continue; }
-        still.push(b);
+
+        // Способности наёмников
+        if (u.typeId === 'h04Y' && tg.kind === 'king') {
+          dmg *= 2;
+        }
+
+        let splash = u.splash ? { r: u.splash.half || u.splash.full || 120, k: u.splash.halfFactor || 0.5 } : null;
+        if (u.typeId === 'h11Y') {
+          u.mana = (u.mana || 0) + 1;
+          if (u.mana >= 4) {
+            u.mana = 0;
+            splash = { r: 140, k: 0.5 };
+          }
+        }
+
+        if (u.typeId === 'h00X') {
+          u.mana = Math.min(9, (u.mana || 0) + 1);
+          if (u.mana >= 9 && u.surgeCd <= EPS) {
+            u.mana = 0;
+            u.surgeCd = 2.0;
+            this.applyHit(u, tg, 80, 'magic', false, null);
+            this.pushFx({ kind: 'lightning', x0: u.x, y0: u.y, x1: tg.x, y1: tg.y });
+          }
+        }
+
+        const frostSlow = u.typeId === 'h051';
+        const poison = u.typeId === 'h05B';
+
+        if (u.isRanged) {
+          const sp = PROJ_SPEED[u.attackType] || 900;
+          const dist = Math.hypot(tg.x - u.x, tg.y - u.y);
+          const dur = clamp(dist / sp, 0.08, 0.45);
+          this.projs.push({
+            id: this.nextProjId++,
+            atkId: u.id,
+            tgId: tg.id,
+            targetTeam: tg.team,
+            x0: u.x,
+            y0: u.y,
+            x: u.x,
+            y: u.y,
+            tx: tg.x,
+            ty: tg.y,
+            t: 0,
+            dur,
+            dmg,
+            atkType: u.attackType,
+            isCrit,
+            splash,
+            bounce: u.bounce ? { area: u.bounce.area || 300, left: Math.max(0, (u.bounce.maxTargets || 1) - 1), damageLoss: u.bounce.damageLoss || 0.3 } : null,
+            frostSlow,
+            poison,
+          });
+        } else {
+          this.applyHit(u, tg, dmg, u.attackType, isCrit, { frostSlow, poison });
+          this.pushFx({ kind: 'slash', x0: u.x, y0: u.y, x1: tg.x, y1: tg.y, team: u.team, isCrit });
+        }
       }
-      this.active = still;
+
+      // Очистка старых эффектов и пересчёт живых
+      this.fx = this.fx.filter(f => this.t - f.t <= (f.kind === 'gold' || f.kind === 'crit' ? 0.9 : 0.35));
+      this.recountAlive();
       this.t += dt;
-      return ev;
     }
-    run(maxT = 600) { while (!this.finished() && this.t < maxT) this.step(); return this; }
+
+    run(maxT = 180) {
+      while (!this.finished() && this.t < maxT) this.step();
+      return this;
+    }
   }
 
   // ---------------------------------------------------------------- состояние матча
-  function newSide(name, isBot) {
+  function newSide(name, isBot, cfg, raceId) {
+    const rid = RACE_BY_ID[raceId] ? raceId : ENABLED_RACES[0];
+    const palette = RACE_BY_ID[rid].baseFighters.slice();
     return {
-      name, isBot, coins: BAL.eco.startCoins, influence: BAL.eco.startInfluence, conn: 0, bonus: 0,
-      trust: BAL.council.trust, trustMax: BAL.council.trust, upg: { reception: 0, authority: 0, heralds: 0 },
-      shops: [], nextId: 1, ordered: [], incoming: [], earnedTotal: 0, history: [],
-      street: null, council: null, stats: null,
+      name,
+      isBot,
+      raceId: rid,
+      palette,
+      gold: cfg.startGold,
+      lumber: cfg.startLumber,
+      lumberFrac: 0,
+      income: 0,
+      foodCap: cfg.startFoodCap,
+      wisps: cfg.startWisps,
+      lumberLv: 0,
+      farmLv: 0,
+      kingHp: cfg.kingHp,
+      kingMaxHp: cfg.kingHp,
+      kingUpg: { hp: 0, atk: 0, regen: 0 },
+      healsLeft: cfg.healsStart,
+      units: [],
+      nextId: 1,
+      ordered: [],
+      incoming: [],
+      earnedTotal: 0,
+      sentTotal: 0,
+      history: [],
+      arena: null,
+      stats: null,
     };
   }
-  function newGame(seed) {
-    const g = { day: 1, phase: 'morning', rs: (seed >>> 0) || 12345, morningLeft: BAL.eco.morningTime, dayTime: 0,
-             sides: [newSide('Вы', false), newSide('Бот', true)], zeroAt: [null, null], over: null, fx: [] };
-    snapMorning(g); return g;
-  }
-  // Что видно о сопернике в начале подготовки: его кристаллы и башни после прошлой волны
-  function snapMorning(g) { g.snap = g.sides.map(s => ({ influence: s.influence, shops: s.shops.map(x => Object.assign({}, x)) })); }
-  const shopAt = (s, col, side, row) => s.shops.find(x => x.col === col && x.side === side && x.row === row);
-  const ok = (msg) => ({ ok: true, msg }), no = (msg) => ({ ok: false, msg });
-  // Уровни башни: false (1) → 'a' или 'b' (2) → 'a2' или 'b2' (3)
-  const level = up => !up ? 1 : up.length === 1 ? 2 : 3;
-  function nextUp(up, branch) {
-    if (!up) return branch === 'a' || branch === 'b' ? branch : null;
-    return up === 'a' || up === 'b' ? up + '2' : null;
-  }
-  function refund(g, sh) {
-    const today = sh.spentTodayDay === g.day ? (sh.spentToday || 0) : (sh.builtDay === g.day ? sh.invested : 0);
-    const older = Math.max(0, sh.invested - today);
-    return today + Math.floor(older / 2);
+
+  function newGame(seed, opts) {
+    opts = opts || {};
+    const cfg = scaleCfg(opts.scale);
+    const raceId = opts.race && RACE_BY_ID[opts.race] ? opts.race : ENABLED_RACES[0];
+    const baseSeed = (seed >>> 0) || 12345;
+    const g = {
+      wave: 1,
+      maxWaves: MAX_WAVES,
+      scale: cfg.id,
+      raceId,
+      phase: 'morning',
+      seed: baseSeed,
+      rs: baseSeed,
+      prepLeft: cfg.prepTime,
+      battleTime: 0,
+      sides: [newSide('Вы', false, cfg, raceId), newSide('Бот', true, cfg, raceId)],
+      zeroAt: [null, null],
+      over: null,
+    };
+    snapMorning(g);
+    return g;
   }
 
+  function snapMorning(g) {
+    g.snap = g.sides.map(s => ({
+      lumber: Math.floor(s.lumber),
+      income: s.income,
+      wisps: s.wisps,
+      foodUsed: foodUsed(s),
+      foodCap: s.foodCap,
+      units: s.units.map(u => Object.assign({}, u)),
+    }));
+  }
+
+  const ok = msg => ({ ok: true, msg });
+  const no = msg => ({ ok: false, msg });
+
   function act(g, si, a) {
-    if (g.phase !== 'morning') return no('Строить можно только во время подготовки');
+    if (g.phase !== 'morning') return no('Действие доступно только во время подготовки');
     const s = g.sides[si];
+    const cfg = scaleCfg(g.scale);
     switch (a.kind) {
       case 'build': {
-        const S = BAL.shops[a.type]; if (!S) return no('Нет такой башни');
-        if (a.row < 1 || a.row > BAL.street.rows || a.col < 0 || a.col >= BAL.street.length) return no('Нет такой клетки');
-        if (shopAt(s, a.col, a.side, a.row)) return no('Клетка занята');
-        if (s.coins < S.cost) return no('Не хватает золота');
-        s.coins -= S.cost;
-        const sh = { id: s.nextId++, type: a.type, up: false, col: a.col, side: a.side, row: a.row, builtDay: g.day, invested: S.cost, spentTodayDay: g.day, spentToday: S.cost };
-        s.shops.push(sh); return ok(sh);
+        const f = FIGHTERS[a.typeId];
+        if (!f || !s.palette.includes(a.typeId)) return no('Этот боец недоступен');
+        if (!Number.isInteger(a.col) || a.col < 0 || a.col >= GRID.cols || !Number.isInteger(a.row) || a.row < 0 || a.row >= GRID.buildRows) {
+          return no('Нет такой клетки');
+        }
+        if (unitAt(s, a.col, a.row)) return no('Клетка занята');
+        if (s.gold < f.cost.gold) return no('Не хватает золота');
+        if (foodUsed(s) + f.foodCost > s.foodCap) return no('Не хватает еды — улучшите ферму');
+        s.gold -= f.cost.gold;
+        const unit = {
+          id: s.nextId++,
+          typeId: f.id,
+          col: a.col,
+          row: a.row,
+          builtWave: g.wave,
+          invested: f.cost.gold,
+          spentWave: g.wave,
+          spentAmount: f.cost.gold,
+        };
+        s.units.push(unit);
+        return ok(unit);
       }
       case 'upgrade': {
-        const sh = s.shops.find(x => x.id === a.id); if (!sh) return no('Нет башни');
-        const next = nextUp(sh.up, a.branch);
-        if (!next) return no(sh.up ? 'Башня уже на третьем уровне' : 'Выберите улучшение');
-        const U = BAL.shops[sh.type].ups[next];
-        if (s.coins < U.cost) return no('Не хватает золота');
-        s.coins -= U.cost; sh.up = next;
-        sh.spentToday = (sh.spentTodayDay === g.day ? (sh.spentToday || 0) : 0) + U.cost;
-        sh.spentTodayDay = g.day;
-        sh.invested += U.cost;
-        return ok(sh);
+        const unit = s.units.find(x => x.id === a.id);
+        if (!unit) return no('Боец не найден');
+        const cur = FIGHTERS[unit.typeId];
+        if (!cur || !cur.upgradesTo.includes(a.targetId)) return no('Недоступное улучшение');
+        const nxt = FIGHTERS[a.targetId];
+        if (!nxt) return no('Улучшение не найдено');
+        if (s.gold < nxt.cost.gold) return no('Не хватает золота');
+        const foodDelta = nxt.foodCost - cur.foodCost;
+        if (foodUsed(s) + foodDelta > s.foodCap) return no('Не хватает еды — улучшите ферму');
+        s.gold -= nxt.cost.gold;
+        unit.typeId = nxt.id;
+        unit.invested += nxt.cost.gold;
+        unit.spentAmount = (unit.spentWave === g.wave ? (unit.spentAmount || 0) : 0) + nxt.cost.gold;
+        unit.spentWave = g.wave;
+        return ok(unit);
       }
       case 'sell': {
-        const i = s.shops.findIndex(x => x.id === a.id); if (i < 0) return no('Нет башни');
-        const r = refund(g, s.shops[i]); s.coins += r; s.shops.splice(i, 1); return ok(r);
+        const i = s.units.findIndex(x => x.id === a.id);
+        if (i < 0) return no('Боец не найден');
+        const r = refund(g, s.units[i]);
+        s.gold += r;
+        s.units.splice(i, 1);
+        return ok(r);
       }
-      case 'conn': {
-        const c = BAL.eco.connCost(s.conn); if (s.coins < c) return no('Не хватает золота');
-        s.coins -= c; s.conn++; return ok();
+      case 'wisp': {
+        if (s.wisps >= ECONOMY.wispMax) return no('Максимум рабочих (' + ECONOMY.wispMax + ')');
+        if (s.gold < ECONOMY.wispCost) return no('Не хватает золота');
+        s.gold -= ECONOMY.wispCost;
+        s.wisps++;
+        return ok(s.wisps);
       }
-      case 'intrigue': {
-        const I = INTR[a.id]; if (!I) return no('Нет такого наёмника');
-        if (s.influence < I.cost) return no('Не хватает кристаллов');
-        s.influence -= I.cost; s.ordered.push(I.id); s.bonus += I.bonus; return ok();
+      case 'lumberUp': {
+        if (s.lumberLv >= ECONOMY.lumberUpgrades.length) return no('Максимальный уровень добычи');
+        const u = ECONOMY.lumberUpgrades[s.lumberLv];
+        if (s.gold < u.goldCost) return no('Не хватает золота');
+        if (s.lumber < u.lumberCost) return no('Не хватает дерева');
+        s.gold -= u.goldCost;
+        s.lumber -= u.lumberCost;
+        s.lumberLv++;
+        return ok(s.lumberLv);
       }
-      case 'council': {
-        const U = BAL.council.upgrades[a.id], lv = s.upg[a.id];
-        if (!U || lv >= U.costs.length) return no('Максимальный уровень');
-        if (s.influence < U.costs[lv]) return no('Не хватает кристаллов');
-        s.influence -= U.costs[lv]; s.upg[a.id]++; s.bonus += U.bonus || 0; // как в Legion TD: улучшение Короля тоже даёт доход
-        if (a.id === 'authority') { const d = U.values[lv + 1] - U.values[lv]; s.trustMax += d; s.trust += d; }
-        return ok();
+      case 'farm': {
+        if (s.foodCap >= cfg.maxFoodCap) return no('Максимальный лимит еды');
+        if (s.gold < cfg.farmGold) return no('Не хватает золота');
+        if (s.lumber < cfg.farmLumber) return no('Не хватает дерева');
+        s.gold -= cfg.farmGold;
+        s.lumber -= cfg.farmLumber;
+        s.foodCap = Math.min(cfg.maxFoodCap, s.foodCap + cfg.farmStep);
+        s.farmLv++;
+        return ok(s.foodCap);
+      }
+      case 'merc': {
+        const m = MERC_BY_ID[a.id];
+        if (!m) return no('Нет такого наёмника');
+        if (!mercUnlocked(m, g.wave)) return no('Откроется на волне ' + m.unlockWave);
+        if (s.lumber < m.lumberCost) return no('Не хватает дерева');
+        s.lumber -= m.lumberCost;
+        s.ordered.push(m.id);
+        s.income += m.income;
+        s.sentTotal++;
+        return ok(m);
+      }
+      case 'kingUp': {
+        const stat = a.stat;
+        if (stat !== 'hp' && stat !== 'atk' && stat !== 'regen') return no('Неверное улучшение Короля');
+        if (s.kingUpg[stat] >= cfg.kingUpgMax) return no('Максимальный уровень');
+        if (s.lumber < cfg.kingUpgLumber) return no('Не хватает дерева');
+        s.lumber -= cfg.kingUpgLumber;
+        s.kingUpg[stat]++;
+        s.income += cfg.kingUpgIncome;
+        if (stat === 'hp') {
+          s.kingMaxHp += cfg.kingUpgHpStep;
+          s.kingHp += cfg.kingUpgHpStep;
+        }
+        return ok(s.kingUpg[stat]);
+      }
+      case 'kingHeal': {
+        if (s.healsLeft <= 0) return no('Заряды лечения закончились');
+        if (s.kingHp >= s.kingMaxHp - EPS) return no('Король полностью здоров');
+        s.healsLeft--;
+        const add = Math.min(s.kingMaxHp - s.kingHp, s.kingMaxHp * cfg.healPct);
+        s.kingHp += add;
+        return ok(Math.round(add));
       }
     }
     return no('Неизвестное действие');
   }
 
   function startDay(g) {
+    const cfg = scaleCfg(g.scale);
+    const waveSeed = ((g.seed != null ? g.seed : g.rs) ^ Math.imul(g.wave, 0x9E3779B1)) >>> 0;
     g.sides.forEach((s, i) => {
-      const o = g.sides[1 - i];
-      s.incoming = o.ordered.slice();
-      s.street = new Street(s.shops, dayBuyers(g.day, s.incoming, 1 - i), BAL.dt);
-      s.council = { queue: [], serving: null, left: 0, total: 0, final: null, done: false };
-      s.stats = { earned: 0, sat: 0, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: s.street.pending.length, spawnT: {}, leakT: {} };
-      for (const b of s.street.pending) s.stats.spawnT[b.type] = (s.stats.spawnT[b.type] || 0) + 1;
+      const opp = g.sides[1 - i];
+      s.incoming = opp.ordered.slice();
+      s.arena = new Arena(s.units, g.wave, s.incoming, kingState(s, cfg), cfg, waveSeed);
+      s.lumberFrac = 0;
+      s.stats = {
+        goldEarned: 0,
+        lumberEarned: 0,
+        kills: 0,
+        leaks: 0,
+        kingDmgTaken: 0,
+        healsUsed: 0,
+        prevGold: 0,
+        prevHeals: s.healsLeft,
+        lumberTime: 0,
+      };
     });
     g.sides.forEach(s => { s.ordered = []; });
-    g.phase = 'day'; g.dayTime = 0; g.zeroAt = [null, null]; g.fx = [];
+    g.phase = 'day';
+    g.battleTime = 0;
+    g.zeroAt = [null, null];
   }
 
   function tick(g) {
     if (g.phase !== 'day') return;
-    const dt = BAL.dt;
+    const dt = DT;
     g.sides.forEach((s, i) => {
-      const c = s.council; if (c.done) return;
-      if (!s.street.finished()) {
-        for (const e of s.street.step()) {
-          const b = e.b;
-          if (e.k === 'sat') {
-            s.coins += b.wallet; s.earnedTotal += b.wallet; s.stats.earned += b.wallet; s.stats.sat++;
-            g.fx.push({ side: i, kind: 'coin', x: b.x, v: b.wallet, t: 0, id: b.id, type: b.type });
-          } else {
-            s.stats.comp++; c.queue.push(b); s.stats.leakT[b.type] = (s.stats.leakT[b.type] || 0) + 1;
-            g.fx.push({ side: i, kind: 'comp', x: b.x, t: 0, id: b.id });
-            if (b.from != null) { // награду за прорвавшегося наёмника получает тот, кто его нанял
-              const o = g.sides[b.from]; o.coins += b.wallet; o.earnedTotal += b.wallet; o.stats.rewards += b.wallet;
-            }
-          }
-        }
+      const ar = s.arena;
+      if (!ar || ar.finished()) return;
+      ar.step();
+      s.kingHp = Math.max(0, ar.king.hp);
+      s.healsLeft = ar.king.healsLeft;
+
+      const dGold = ar.goldEarned - s.stats.prevGold;
+      if (dGold > 0) {
+        s.gold += dGold;
+        s.earnedTotal += dGold;
+        s.stats.goldEarned += dGold;
+        s.stats.prevGold = ar.goldEarned;
       }
-      if (!c.serving && c.queue.length) { c.serving = c.queue.shift(); c.total = c.left = BAL.buyers[c.serving.type].serve / BAL.council.upgrades.reception.values[s.upg.reception]; }
-      let loss = 0;
-      if (c.serving) loss += BAL.buyers[c.serving.type].drain;
-      for (const b of c.queue) loss += BAL.buyers[b.type].drain;
-      loss *= dt; s.trust -= loss; s.stats.trustLost += loss;
-      if (c.serving) { c.left -= dt; if (c.left <= 0) c.serving = null; }
-      if (s.street.finished()) {
-        if (!c.serving && !c.queue.length) c.done = true;
-        else {
-          if (c.final == null) c.final = BAL.council.finalTime;
-          c.final -= dt;
-          if (c.final <= 0) {
-            const rest = (c.serving ? [c.serving] : []).concat(c.queue);
-            const pen = rest.reduce((a, b) => a + BAL.buyers[b.type].penalty, 0);
-            s.trust -= pen; s.stats.trustLost += pen; s.stats.left = rest.length;
-            c.queue = []; c.serving = null; c.done = true; c.final = 0;
-          }
+      s.stats.kills = ar.kills;
+      s.stats.leaks = ar.leaks;
+      s.stats.kingDmgTaken = ar.kingDmgTaken;
+      s.stats.healsUsed = ar.healsUsed;
+
+      if (s.stats.lumberTime < ECONOMY.maxRoundLumberTime) {
+        const gain = lumberPerSec(s) * dt;
+        s.lumberFrac += gain;
+        const whole = Math.floor(s.lumberFrac + EPS);
+        if (whole > 0) {
+          s.lumber += whole;
+          s.lumberFrac -= whole;
+          s.stats.lumberEarned += whole;
         }
+        s.stats.lumberTime += dt;
       }
-      if (s.trust <= 0 && g.zeroAt[i] == null) g.zeroAt[i] = g.dayTime;
+
+      if (s.kingHp <= EPS && g.zeroAt[i] == null) {
+        g.zeroAt[i] = g.battleTime;
+      }
     });
-    g.dayTime += dt;
-    for (const f of g.fx) f.t += dt;
-    g.fx = g.fx.filter(f => f.t < 1.6);
+
+    g.battleTime += dt;
     const z = g.zeroAt;
     if (z[0] != null || z[1] != null) {
-      g.sides.forEach(s => { s.trust = Math.max(0, s.trust); });
+      g.sides.forEach(s => { s.kingHp = Math.max(0, s.kingHp); });
       if (z[0] != null && z[1] != null) return finish(g, null, 'Оба Короля пали одновременно');
       const loser = z[0] != null ? 0 : 1;
       return finish(g, 1 - loser, loser === 0 ? 'Ваш Король пал' : 'Король соперника пал');
     }
-    if (g.sides.every(s => s.council.done)) evening(g);
+
+    if (g.sides.every(s => !s.arena || s.arena.finished())) {
+      evening(g);
+    }
   }
 
   function evening(g) {
+    const cfg = scaleCfg(g.scale);
+    const w = WAVES[clamp(g.wave - 1, 0, MAX_WAVES - 1)];
+    const clearBonus = w.oze.clearBonus * cfg.clearBonusMul;
     g.sides.forEach(s => {
-      const inc = BAL.eco.baseIncome + s.bonus, infl = BAL.eco.influencePerDay + s.conn;
-      const cleanBonus = s.stats.comp === 0 ? (BAL.eco.cleanBase + BAL.eco.cleanPerDay * g.day) : 0;
-      s.coins += inc + cleanBonus; s.earnedTotal += inc + cleanBonus; s.influence += infl;
-      const regen = Math.min(BAL.council.upgrades.heralds.values[s.upg.heralds], s.trustMax - s.trust);
-      s.trust += Math.max(0, regen);
-      s.history.push(Object.assign({ day: g.day, income: inc, cleanBonus, infl, regen: Math.max(0, regen), incoming: s.incoming.slice() }, s.stats));
-      s.street = null;
+      const st = s.stats || { goldEarned: 0, lumberEarned: 0, kills: 0, leaks: 0, kingDmgTaken: 0, healsUsed: 0, lumberTime: 0 };
+      // Гарантированный минимум добычи дерева за волну (быстрый клир не наказывается)
+      if ((st.lumberTime || 0) < ECONOMY.minRoundLumberTime) {
+        const extraTime = ECONOMY.minRoundLumberTime - (st.lumberTime || 0);
+        s.lumberFrac = (s.lumberFrac || 0) + lumberPerSec(s) * extraTime;
+      }
+      const extraLumber = Math.floor((s.lumberFrac || 0) + EPS);
+      if (extraLumber > 0) {
+        s.lumber += extraLumber;
+        s.lumberFrac -= extraLumber;
+        st.lumberEarned += extraLumber;
+      }
+      const inc = s.income;
+      const totalBonus = clearBonus + inc;
+      s.gold += totalBonus;
+      s.earnedTotal += totalBonus;
+      s.history.push({
+        wave: g.wave,
+        goldEarned: st.goldEarned,
+        clearBonus,
+        income: inc,
+        lumberEarned: st.lumberEarned,
+        kills: st.kills,
+        leaks: st.leaks,
+        kingDmgTaken: st.kingDmgTaken,
+        healsUsed: st.healsUsed,
+        incoming: s.incoming.slice(),
+      });
+      // Бойцы автоматически возвращаются на свои клетки в полной готовности
+      s.arena = null;
     });
     g.phase = 'evening';
-    if (g.day >= DAYS) {
-      const [a, b] = g.sides, ta = Math.round(a.trust * 10), tb = Math.round(b.trust * 10);
-      if (ta !== tb) return finish(g, ta > tb ? 0 : 1, 'Все волны отбиты: ' + (ta > tb ? 'ваш Король' : 'Король соперника') + ' здоровее');
-      const ea = Math.round(a.earnedTotal), eb = Math.round(b.earnedTotal);
+    if (g.wave >= MAX_WAVES) {
+      const [a, b] = g.sides;
+      const ha = Math.round(a.kingHp);
+      const hb = Math.round(b.kingHp);
+      if (ha !== hb) return finish(g, ha > hb ? 0 : 1, 'Все 31 волны пройдены: ' + (ha > hb ? 'ваш Король' : 'Король соперника') + ' здоровее');
+      const ea = Math.round(a.earnedTotal);
+      const eb = Math.round(b.earnedTotal);
       if (ea !== eb) return finish(g, ea > eb ? 0 : 1, 'Здоровье Королей равное, решило золото');
-      return finish(g, null, 'Здоровье и золото равны');
+      return finish(g, null, 'Здоровье Королей и золото равны');
     }
   }
+
   function nextMorning(g) {
     if (g.phase !== 'evening' || g.over) return;
-    g.day++; g.phase = 'morning'; g.morningLeft = BAL.eco.morningTime; snapMorning(g);
+    g.wave++;
+    g.phase = 'morning';
+    g.prepLeft = scaleCfg(g.scale).prepTime;
+    snapMorning(g);
   }
-  function finish(g, winner, why) { g.phase = 'over'; g.over = { winner, why }; }
 
-  // ---------------------------------------------------------------- бот
-  // Бот видит ту же волну, что и игрок, и подбирает башни перебором с симуляцией этой волны.
-  function evalShops(shops, day, margin, threat) {
-    const st = new Street(shops, dayBuyers(day, threat || [], 0, margin), 0.1).run();
-    return st.income - 2.5 * st.unmet - 3 * st.comp;
+  function finish(g, winner, why) {
+    g.phase = 'over';
+    g.over = { winner, why };
   }
-  function candidateCells(s) {
-    const free = allCells().filter(c => !shopAt(s, c.col, c.side, c.row));
-    free.sort((a, b) => (a.row - b.row) * 3 + Math.abs(a.col - 4.5) - Math.abs(b.col - 4.5) || a.side - b.side);
-    return free.filter(c => c.row === 1).slice(0, 3).concat(free.filter(c => c.row === 2).slice(0, 2));
-  }
-  function capacity(s) { // урон в секунду по каждому виду врага
-    const cap = {};
-    for (const bt of Object.keys(BAL.buyers)) cap[bt] = s.shops.reduce((a, sh) => { const st = stats(sh.type, sh.up); return a + (st.atk ? st.rate * vsArmor(st.atk, bt) : 0); }, 0);
-    return cap;
-  }
-  // opts.types — какие башни боту можно строить (для анализа стратегий), opts.noMercs — не нанимать наёмников
-  function botMorning(g, si, style, opts) {
-    style = style || 'balanced'; opts = opts || {};
-    const allowed = opts.types || TYPES;
-    const s = g.sides[si], o = (g.snap && g.snap[1 - si]) || g.sides[1 - si], day = g.day, U = BAL.council.upgrades;
-    const aggro = style === 'aggressive' ? 1 : style === 'defensive' ? 0.35 : 0.7;
-    // 1. Защита Короля (кристаллы)
-    const low = s.trust < s.trustMax * (style === 'defensive' ? 0.9 : 0.7);
-    if (low) {
-      for (const id of ['reception', 'heralds', 'authority']) {
-        const lv = s.upg[id]; if (lv < 3 && s.influence >= U[id].costs[lv]) { act(g, si, { kind: 'council', id }); break; }
+
+  // ---------------------------------------------------------------- Бот-соперник
+  const FRONT_COLS = [0, 7, 2, 5, 1, 6, 3, 4]; // Сначала края (прижим к стене) и лесенка
+  const BACK_COLS = [1, 6, 3, 4, 2, 5, 0, 7];
+
+  function pickCellFor(side, isFront) {
+    const rows = isFront ? [1, 2, 0, 3] : [4, 5, 6, 7, 8];
+    const cols = isFront ? FRONT_COLS : BACK_COLS;
+    for (const r of rows) {
+      for (const c of cols) {
+        if (!unitAt(side, c, r)) return { col: c, row: r };
       }
     }
-    // 2. Башни под эту волну (жадный перебор с симуляцией)
-    const margin = 1.15;
-    const can = BAL.intrigues.filter(I => I.cost <= o.influence).pop();
-    const threat = can && day <= 3 ? [can.id] : [];
-    for (let iter = 0; iter < 7; iter++) {
-      const base = evalShops(s.shops, day, margin, threat);
+    for (let r = 0; r < GRID.buildRows; r++) {
+      for (let c = 0; c < GRID.cols; c++) {
+        if (!unitAt(side, c, r)) return { col: c, row: r };
+      }
+    }
+    return null;
+  }
+
+  function scoreFighterVsWave(f, wStats) {
+    const mult = typeMultiplier(f.stats.attackType, wStats.armorType);
+    const dmgScore = f.stats.dps * mult * armorReduction(wStats.armor);
+    const incMult = typeMultiplier(wStats.attackType, f.stats.armorType);
+    const ehp = f.stats.hp / Math.max(0.4, incMult * armorReduction(f.stats.armor));
+    return (dmgScore * 2.1 + ehp * 0.12) / Math.max(10, f.cost.gold);
+  }
+
+  function botMorning(g, si, style) {
+    style = style || 'balanced';
+    const s = g.sides[si];
+    const cfg = scaleCfg(g.scale);
+    const w = WAVES[clamp(g.wave - 1, 0, MAX_WAVES - 1)];
+
+    // 1. Расширение еды (ферма), если почти упёрлись в лимит
+    const ensureFood = () => {
+      let guard = 0;
+      while (foodUsed(s) >= s.foodCap - 1 && s.foodCap < cfg.maxFoodCap && s.gold >= cfg.farmGold && s.lumber >= cfg.farmLumber && guard++ < 4) {
+        act(g, si, { kind: 'farm' });
+      }
+    };
+    ensureFood();
+
+    // 2. Постройка и апгрейды армии (держим ~40% танков впереди, ~60% стрелков/DPS сзади)
+    const maxActions = 14;
+    for (let k = 0; k < maxActions; k++) {
+      ensureFood();
+      const freeFood = s.foodCap - foodUsed(s);
+      const tanks = s.units.filter(u => FIGHTERS[u.typeId].stats.range <= 240).length;
+      const wantTank = tanks * 2 < s.units.length || s.units.length === 0;
+
       let best = null;
-      const consider = (a, cost, shops) => {
-        if (cost > s.coins) return;
-        const gain = evalShops(shops, day, margin, threat) - base;
-        const v = gain / cost;
-        if (gain > 1 && (!best || v > best.v)) best = { a, v };
-      };
-      for (const c of candidateCells(s)) for (const t of allowed) {
-        const st = stats(t, false);
-        if (c.row === 2 && !st.aura && st.range < 3) continue;
-        consider({ kind: 'build', type: t, col: c.col, side: c.side, row: c.row }, BAL.shops[t].cost,
-          s.shops.concat([{ type: t, up: false, col: c.col, side: c.side, row: c.row }]));
+      let bestScore = -1;
+
+      // Проверяем улучшения существующих бойцов
+      for (const u of s.units) {
+        const cur = FIGHTERS[u.typeId];
+        for (const tid of cur.upgradesTo) {
+          const nxt = FIGHTERS[tid];
+          const df = nxt.foodCost - cur.foodCost;
+          if (nxt.cost.gold > s.gold || df > freeFood) continue;
+          const sc = scoreFighterVsWave(nxt, w.stats) * 1.18;
+          if (sc > bestScore) {
+            bestScore = sc;
+            best = { kind: 'upgrade', id: u.id, targetId: tid };
+          }
+        }
       }
-      for (const sh of s.shops) for (const br of (sh.up ? [null] : ['a', 'b'])) {
-        const nx = nextUp(sh.up, br); if (!nx) continue;
-        consider({ kind: 'upgrade', id: sh.id, branch: br }, BAL.shops[sh.type].ups[nx].cost, s.shops.map(x => x === sh ? Object.assign({}, x, { up: nx }) : x));
+
+      // Проверяем покупку новых базовых бойцов из палитры
+      for (const tid of s.palette) {
+        const f = FIGHTERS[tid];
+        if (f.cost.gold > s.gold || f.foodCost > freeFood) continue;
+        const isFront = f.stats.range <= 240;
+        const cell = pickCellFor(s, isFront);
+        if (!cell) continue;
+        const roleBonus = (wantTank === isFront) ? 1.25 : 0.9;
+        const sc = scoreFighterVsWave(f, w.stats) * roleBonus;
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = { kind: 'build', typeId: tid, col: cell.col, row: cell.row };
+        }
       }
+
       if (!best) break;
-      act(g, si, best.a);
+      const res = act(g, si, best);
+      if (!res.ok) break;
     }
-    // 3. Шахты — вложение в будущее
-    const want = style === 'aggressive' ? 4 : 3;
-    if (day <= 10 && s.conn < want && s.coins >= BAL.eco.connCost(s.conn) + 25) act(g, si, { kind: 'conn' });
-    // 4. Много золота: строим универсальные башни про запас
-    for (let k = 0; k < 4 && s.coins > 150; k++) {
-      const up = s.shops.find(x => { const nx = nextUp(x.up, 'a') || nextUp(x.up, 'b'); return nx && BAL.shops[x.type].ups[nx].cost < s.coins - 60; });
-      if (up && (k % 2 || !candidateCells(s).length)) {
-        // ветку выбираем по пользе против этой волны; при равенстве — по номеру башни, чтобы были обе
-        let br = 'a';
-        if (!up.up) {
-          const sc = b => evalShops(s.shops.map(x => x === up ? Object.assign({}, x, { up: b }) : x), day, margin, threat);
-          const va = sc('a'), vb = sc('b');
-          br = va > vb + 1 ? 'a' : vb > va + 1 ? 'b' : (up.id % 2 ? 'a' : 'b');
-        }
-        act(g, si, { kind: 'upgrade', id: up.id, branch: br }); continue;
+
+    // 3. Рабочие (Wisps) и грейды добычи дерева
+    const wispTarget = style === 'aggressive'
+      ? (g.scale === 3 ? 8 : 6)
+      : style === 'defensive'
+        ? (g.scale === 3 ? 5 : 3)
+        : (g.scale === 3 ? 6 : 4);
+    if (s.units.length >= 2 && s.wisps < wispTarget && s.gold >= ECONOMY.wispCost) {
+      act(g, si, { kind: 'wisp' });
+    }
+    if (s.lumberLv < ECONOMY.lumberUpgrades.length) {
+      const lu = ECONOMY.lumberUpgrades[s.lumberLv];
+      if (s.wisps >= 2 && s.gold >= lu.goldCost + 40 && s.lumber >= lu.lumberCost + 20) {
+        act(g, si, { kind: 'lumberUp' });
       }
-      const c = candidateCells(s)[0]; if (!c) break;
-      const pref = (c.row === 2 ? ['crossbow', 'catapult', 'banner'] : ['catapult', 'mage', 'stone', 'crossbow', 'frost']).filter(t => allowed.includes(t));
-      const t = pref.length ? pref[s.shops.length % pref.length] : allowed[0];
-      if (c.row === 2 && !stats(t, false).aura && stats(t, false).range < 3) break;
-      if (s.coins - BAL.shops[t].cost > 60) act(g, si, { kind: 'build', type: t, col: c.col, side: c.side, row: c.row }); else break;
     }
-    // 5. Наёмники: подбираем подлянку под оборону соперника и состав текущей волны.
-    // Агрессивный бот может копить кристаллы на дорогих наёмников (smoker/raider/commander) перед сильными волнами и боссами.
-    const curTag = BAL.waves.days[day - 1].tag;
-    const nextTag = day < DAYS ? BAL.waves.days[day].tag : null;
-    const saveForBig = style === 'aggressive' && day >= 3 && day < DAYS && s.influence < 11
-      && curTag !== 'boss' && curTag !== 'peak'
-      && (nextTag === 'boss' || nextTag === 'peak' || day % 3 !== 0);
-    const skipMercs = saveForBig && rand(g) < 0.7;
-    if (day >= 2 && !opts.noMercs && !skipMercs && rand(g) < aggro) {
-      const reserve = low ? 3 : 0, cap = capacity(o);
-      const wDay = BAL.waves.days[day - 1], oppShops = o.shops || [];
-      const nCrossbow = oppShops.filter(x => x.type === 'crossbow').length;
-      const nFrost = oppShops.filter(x => x.type === 'frost').length;
-      const nExpensive = oppShops.filter(x => (x.invested || BAL.shops[x.type].cost) >= 85 || level(x.up) >= 2).length;
-      const hasType = t => wDay.groups.some(([gt]) => gt === t);
-      const isBoss = curTag === 'boss' || hasType('boss');
-      const isHeavyWave = isBoss || ((curTag === 'peak' || hasType('golem')) && (hasType('golem') || hasType('knight') || hasType('berserk')));
-      const isFastOrCrowd = curTag === 'crowd' || hasType('wolf') || hasType('goblin');
+
+    // 4. Апгрейд Короля (при просадке ХП или в защитном стиле)
+    const lowKing = s.kingHp < s.kingMaxHp * (style === 'defensive' ? 0.85 : 0.72);
+    if ((lowKing || (style === 'defensive' && g.wave % 3 === 0)) && s.lumber >= cfg.kingUpgLumber) {
+      const order = s.kingHp < s.kingMaxHp * 0.6 ? ['hp', 'regen', 'atk'] : ['atk', 'hp', 'regen'];
+      for (const st of order) {
+        if (act(g, si, { kind: 'kingUp', stat: st }).ok) break;
+      }
+    }
+
+    // 5. Наёмники (отправляем за дерево, агрессивный копит на сильных перед боссом)
+    const saveForBoss = style === 'aggressive' && g.wave >= 6 && g.wave < 10 && s.lumber < 180;
+    const shouldSend = !saveForBoss && (g.wave >= 2 || style === 'aggressive');
+    if (shouldSend) {
       for (let k = 0; k < 2; k++) {
-        const mercOpts = BAL.intrigues.filter(I => I.cost <= s.influence - reserve);
-        if (!mercOpts.length) break;
-        let best = null, bv = -1;
-        for (const I of mercOpts) {
-          const bt = I.groups[I.groups.length - 1][0];
-          let score = 1;
-          if (I.id === 'shielder') score = 1.0 + nCrossbow * 0.75 + (nCrossbow >= 2 ? 0.5 : 0);
-          else if (I.id === 'smoker') score = 0.8 + (nExpensive > 0 ? 1.1 + Math.min(1.0, nExpensive * 0.35) : 0);
-          else if (I.id === 'priest') score = 1.0 + (isBoss ? 1.6 : 0) + (isHeavyWave ? 0.8 : 0) + (hasType('golem') ? 0.5 : 0);
-          else if (I.id === 'commander') score = 1.0 + (isBoss ? 1.5 : 0) + (isHeavyWave ? 0.9 : 0) + (oppShops.length >= 4 ? 0.4 : 0);
-          else if (I.id === 'drummer') score = 1.0 + (nFrost === 0 ? 0.9 : 0) + (isFastOrCrowd ? 0.8 : 0);
-          else if (I.id === 'raider') score = 1.0 + (nFrost === 0 ? 0.9 : 0) + (isFastOrCrowd ? 0.65 : 0);
-          const dupMul = s.ordered.includes(I.id) && I.id !== 'smoker' && I.id !== 'raider' ? 0.45 : 1;
-          const costMul = style === 'aggressive' ? Math.pow(I.cost, 0.45) : Math.pow(I.cost, 0.25);
-          const v = score * costMul * (1 + 2 / (1 + cap[bt])) * dupMul * (0.85 + 0.3 * rand(g));
-          if (v > bv) { bv = v; best = I; }
-        }
-        act(g, si, { kind: 'intrigue', id: best.id });
-        if (rand(g) > aggro) break;
+        const opts = MERCS.filter(m => mercUnlocked(m, g.wave) && m.lumberCost <= s.lumber);
+        if (!opts.length) break;
+        opts.sort((a, b) => (style === 'aggressive' ? b.lumberCost - a.lumberCost : b.income / b.lumberCost - a.income / a.lumberCost));
+        const pick = style === 'aggressive'
+          ? opts[0]
+          : opts[Math.min(opts.length - 1, Math.floor(rand(g) * Math.min(3, opts.length)))];
+        if (!act(g, si, { kind: 'merc', id: pick.id }).ok) break;
+        if (style === 'defensive') break;
       }
-    }
-    // 6. Остаток кристаллов — Королю
-    for (const id of ['reception', 'heralds', 'authority']) {
-      const lv = s.upg[id];
-      if (lv < 3 && s.influence >= U[id].costs[lv] + (style === 'aggressive' ? 6 : 2)) act(g, si, { kind: 'council', id });
     }
   }
 
-  return { BAL, ARMOR, ATTACK, TYPES, INTR, DAYS, FIRE_CD, Street, newGame, act, startDay, tick, evening, nextMorning, botMorning,
-           waveSummary, dayBuyers, stats, cellPos, mult, vsArmor, allCells, shopAt, refund, capacity, rand, level, nextUp };
+  return {
+    GRID,
+    DT,
+    ARMOR,
+    ATTACK,
+    COMBAT,
+    SCALES,
+    RACES,
+    RACE_BY_ID,
+    FIGHTERS,
+    PROPHET,
+    MERCS,
+    MERC_BY_ID,
+    WAVES,
+    ECONOMY,
+    ENABLED_RACES,
+    MAX_WAVES,
+    Arena,
+    armorReduction,
+    typeMultiplier,
+    calcDamage,
+    cellCenter,
+    scaleCfg,
+    mercUnlocked,
+    unitAt,
+    foodUsed,
+    armyValue,
+    lumberPerSec,
+    kingState,
+    refund,
+    waveSummary,
+    newGame,
+    act,
+    startDay,
+    tick,
+    evening,
+    nextMorning,
+    botMorning,
+    rand,
+  };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
