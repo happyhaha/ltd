@@ -34,7 +34,9 @@
 
   let g = null;
   let view = 'mine';          // 'mine' | 'rival' | 'both'
-  let battleView = 'both';    // запоминаем выбранный вид боя между волнами
+  let battleView = 'mine';    // запоминаем выбранный вид боя между волнами
+  let autoSwitchedRival = false;
+  let swipeStart = null;
   let brushId = null;         // активная карточка-«кисть» для быстрой постановки
   let sel = null;             // выбранная клетка / стоящий воин { col, row }
   let hoverCell = null;       // наведённая клетка (для призрака на ПК/стилусе)
@@ -69,7 +71,7 @@
     renderMuteBtn();
   });
 
-  Render.init(cv, () => ({ g, view, sel, brushId, hoverCell }));
+  Render.init(cv, () => ({ g, view, sel, brushId, hoverCell, autoSwitched: autoSwitchedRival }));
   MP.init({
     getGame: () => g,
     getMode: () => mode,
@@ -81,7 +83,7 @@
       gameRace = cfg.race || C.ENABLED_RACES[0];
       g = C.newGame(codeToSeed(cfg.code), { scale: gameScale, race: gameRace });
       sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; shownPhase = null;
-      view = 'mine';
+      view = 'mine'; autoSwitchedRival = false;
       onPhase();
       renderPanel();
       renderDrawer();
@@ -154,15 +156,43 @@
       $('hTimer').className = tCls;
     });
 
-    // Кнопка быстрого взгляда на поле соперника (только во время подготовки)
-    const peekOn = isMorning;
-    const peekActive = isMorning && view === 'rival';
-    setCache('peek', peekOn + '|' + peekActive, () => {
+    function arenaStatus(side) {
+      const ar = side && side.arena;
+      if (!ar) return { rem: 0, leaking: false, done: false };
+      const rem = (ar.pending.length - ar.pi) + ar.attackersAlive;
+      const leaking = !ar.done && (ar.leaks > 0 || ar.units.some(u => u.alive && u.team === 1 && u.y >= C.GRID.kingEngageY));
+      return { rem, leaking, done: !!ar.done };
+    }
+
+    // Кнопка быстрого взгляда на поле соперника (подготовка + одиночный бой с живым счётчиком)
+    let peekCls = 'peek-btn off';
+    let peekPressed = false;
+    let peekTxt = '👁 Враг';
+    if (isMorning) {
+      peekPressed = view === 'rival';
+      peekCls = 'peek-btn';
+      peekTxt = peekPressed ? '← Моё' : '👁 Враг';
+    } else if (g.phase === 'day' && view !== 'both') {
+      if (view === 'mine') {
+        const rvSt = arenaStatus(g.sides[1]);
+        peekPressed = false;
+        if (rvSt.done) { peekCls = 'peek-btn ok'; peekTxt = 'Враг: ✓'; }
+        else if (rvSt.leaking) { peekCls = 'peek-btn alert'; peekTxt = '⚠ Враг: ' + rvSt.rem; }
+        else { peekCls = 'peek-btn'; peekTxt = '👁 Враг: ' + rvSt.rem; }
+      } else {
+        const mySt = arenaStatus(g.sides[0]);
+        peekPressed = true;
+        if (mySt.done) { peekCls = 'peek-btn ok'; peekTxt = '← Моё: ✓'; }
+        else if (mySt.leaking) { peekCls = 'peek-btn alert'; peekTxt = '⚠ Моё: ' + mySt.rem; }
+        else { peekCls = 'peek-btn'; peekTxt = '← Моё: ' + mySt.rem; }
+      }
+    }
+    setCache('peek', peekCls + '|' + peekPressed + '|' + peekTxt, () => {
       const pb = $('bPeek');
       if (!pb) return;
-      pb.className = peekOn ? 'peek-btn' : 'peek-btn off';
-      pb.setAttribute('aria-pressed', peekActive ? 'true' : 'false');
-      pb.textContent = peekActive ? '← Моё' : '👁 Враг';
+      pb.className = peekCls;
+      pb.setAttribute('aria-pressed', peekPressed ? 'true' : 'false');
+      pb.textContent = peekTxt;
     });
 
     setCache('prepOn', isMorning, () => { $('prepWrap').className = isMorning ? 'pbar-thin' : 'pbar-thin off'; });
@@ -199,14 +229,21 @@
   }
 
   $('bPeek').addEventListener('click', () => {
-    if (!g || g.phase !== 'morning') return;
-    drawer = null;
-    sel = null;
-    sellConfirmId = null;
-    view = view === 'rival' ? 'mine' : 'rival';
-    renderPanel();
-    renderDrawer();
-    renderHUD();
+    if (!g) return;
+    if (g.phase === 'morning') {
+      drawer = null;
+      sel = null;
+      sellConfirmId = null;
+      view = view === 'rival' ? 'mine' : 'rival';
+      renderPanel();
+      renderDrawer();
+      renderHUD();
+    } else if (g.phase === 'day' && view !== 'both') {
+      view = view === 'rival' ? 'mine' : 'rival';
+      autoSwitchedRival = true;
+      renderPanel();
+      renderHUD();
+    }
   });
 
   // ------------------------------------------------------------ выдвижная шторка (Наёмники / Король / Экономика)
@@ -380,17 +417,19 @@
 
     if (g.phase === 'day') {
       const a0 = me.arena, a1 = rv.arena;
+      const l0 = a0 ? a0.leaks : 0;
+      const l1 = a1 ? a1.leaks : 0;
       P.innerHTML =
         `<div class="battle-dock">` +
         `<div class="bcontrols">` +
-        `<nav class="views">${[['both', 'Оба'], ['mine', 'Моё'], ['rival', 'Враг']].map(([k, t]) =>
+        `<nav class="views">${[['mine', 'Моё'], ['rival', 'Враг'], ['both', 'Оба']].map(([k, t]) =>
           `<button data-v="${k}" aria-pressed="${view === k}">${t}</button>`).join('')}</nav>` +
         `<div class="speed">${[['pause', paused ? '▶' : '⏸'], [1, '×1'], [2, '×2'], [4, '×4']].map(([k, t]) =>
           `<button data-s="${k}" aria-pressed="${k === 'pause' ? paused : (!paused && speed === k)}">${t}</button>`).join('')}</div>` +
         `</div>` +
         `<div class="stats">` +
-        `<div class="stat">Вы · <b id="dD0">${a0 ? a0.defendersAlive : 0}</b> бойц. · убийств <b id="dK0">${a0 ? a0.kills : 0}</b> · прор. <b id="dL0">${a0 ? a0.leaks : 0}</b></div>` +
-        `<div class="stat r">Враг · <b id="dD1">${a1 ? a1.defendersAlive : 0}</b> бойц. · убийств <b id="dK1">${a1 ? a1.kills : 0}</b> · прор. <b id="dL1">${a1 ? a1.leaks : 0}</b></div>` +
+        `<button type="button" class="stat${view === 'mine' ? ' active' : ''}" data-v="mine">Вы · <b id="dD0">${a0 ? a0.defendersAlive : 0}</b> бойц. · убийств <b id="dK0">${a0 ? a0.kills : 0}</b> · прор. <b id="dL0"${l0 > 0 ? ' class="leak"' : ''}>${l0}</b></button>` +
+        `<button type="button" class="stat r${view === 'rival' ? ' active' : ''}" data-v="rival">Враг · <b id="dD1">${a1 ? a1.defendersAlive : 0}</b> бойц. · убийств <b id="dK1">${a1 ? a1.kills : 0}</b> · прор. <b id="dL1"${l1 > 0 ? ' class="leak"' : ''}>${l1}</b></button>` +
         `</div></div>`;
       return;
     }
@@ -470,12 +509,16 @@
     if (g.phase !== 'day') return;
     const a0 = g.sides[0].arena, a1 = g.sides[1].arena;
     if (!$('dD0')) return;
+    const l0 = a0 ? a0.leaks : 0;
+    const l1 = a1 ? a1.leaks : 0;
     $('dD0').textContent = a0 ? a0.defendersAlive : 0;
     $('dK0').textContent = a0 ? a0.kills : 0;
-    $('dL0').textContent = a0 ? a0.leaks : 0;
+    $('dL0').textContent = l0;
+    $('dL0').className = l0 > 0 ? 'leak' : '';
     $('dD1').textContent = a1 ? a1.defendersAlive : 0;
     $('dK1').textContent = a1 ? a1.kills : 0;
-    $('dL1').textContent = a1 ? a1.leaks : 0;
+    $('dL1').textContent = l1;
+    $('dL1').className = l1 > 0 ? 'leak' : '';
   }
 
   $('panel').addEventListener('click', e => {
@@ -486,12 +529,15 @@
     if (d.menu) {
       MP.leaveGame(); mode = 'bot';
       g = C.newGame(12345, { scale: gameScale, race: gameRace });
-      view = 'mine'; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null;
+      view = 'mine'; autoSwitchedRival = false; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null;
       hideWaveBanner(); renderDrawer(); renderPanel(); showMenu(); return;
     }
     if (d.v) {
       view = d.v;
-      if (g.phase === 'day') battleView = d.v;
+      if (g.phase === 'day') {
+        autoSwitchedRival = true;
+        if (d.v === 'mine' || d.v === 'both') battleView = d.v;
+      }
       renderPanel(); renderHUD(); return;
     }
     if (d.s) {
@@ -553,9 +599,14 @@
     renderHUD();
   });
 
-  // Касание / клик по полю: постановка «кистью» или выбор воина для улучшения
+  // Касание / клик по полю: постановка «кистью» или выбор воина для улучшения; свайп влево/вправо в бою переключает линию
   cv.addEventListener('pointerdown', e => {
-    if (!g || g.phase !== 'morning' || MP.isReady()) return;
+    if (!g) return;
+    if (g.phase === 'day') {
+      swipeStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+      return;
+    }
+    if (g.phase !== 'morning' || MP.isReady()) return;
     if (drawer) { closeDrawer(); return; }
     if (view === 'rival') {
       view = 'mine';
@@ -597,6 +648,30 @@
     }
   });
 
+  cv.addEventListener('pointerup', e => {
+    if (!swipeStart) return;
+    const s = swipeStart;
+    swipeStart = null;
+    if (!g || g.phase !== 'day') return;
+    const dx = e.clientX - s.x;
+    const dy = e.clientY - s.y;
+    const dt = performance.now() - s.t;
+    if (dt < 600 && Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+      if (dx < 0 && view === 'mine') {
+        view = 'rival';
+        autoSwitchedRival = true;
+        renderPanel();
+        renderHUD();
+      } else if (dx > 0 && view === 'rival') {
+        view = 'mine';
+        autoSwitchedRival = true;
+        renderPanel();
+        renderHUD();
+      }
+    }
+  });
+  cv.addEventListener('pointercancel', () => { swipeStart = null; });
+
   cv.addEventListener('pointermove', e => {
     if (!g || g.phase !== 'morning' || view !== 'mine' || e.pointerType === 'touch') {
       hoverCell = null;
@@ -606,7 +681,7 @@
     const R = Render.rects({ g, view, sel, brushId, hoverCell }).find(r => r.si === 0);
     hoverCell = R ? Render.tapCell(R, e.clientX - rect.left, e.clientY - rect.top) : null;
   });
-  cv.addEventListener('pointerleave', () => { hoverCell = null; });
+  cv.addEventListener('pointerleave', () => { hoverCell = null; swipeStart = null; });
 
   // ------------------------------------------------------------ фазы
   function mercList(ids) {
@@ -624,12 +699,13 @@
   }
 
   function startWave() {
-    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null;
+    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; swipeStart = null;
     hideWaveBanner();
     renderDrawer();
     C.startDay(g);
     acc = 0; paused = false;
-    view = battleView || 'both';
+    autoSwitchedRival = false;
+    view = battleView || 'mine';
     if (typeof SFX !== 'undefined') SFX.waveStart();
     renderPanel();
     renderHUD();
@@ -645,8 +721,8 @@
       const ha = g.sides[0].history.at(-1);
       const hb = g.sides[1].history.at(-1);
       C.nextMorning(g);
-      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null;
-      view = 'mine';
+      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; swipeStart = null;
+      view = 'mine'; autoSwitchedRival = false;
       if (mode === 'bot') C.botMorning(g, 1, botStyle);
       else MP.resetWaveReady(g.wave);
       shownPhase = g.phase + g.wave;
@@ -667,8 +743,8 @@
     mode = 'bot';
     g = C.newGame((Math.random() * 1e9) | 0, { scale: gameScale, race: gameRace });
     C.botMorning(g, 1, botStyle);
-    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; shownPhase = null;
-    view = 'mine';
+    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; shownPhase = null; swipeStart = null;
+    view = 'mine'; autoSwitchedRival = false;
     onPhase();
     renderDrawer();
     renderPanel();
@@ -743,7 +819,7 @@
     <ul>
       <li><b>Быстрая расстановка.</b> Выберите бойца внизу и просто тапайте по клеткам — они ставятся один за другим. Нажмите на стоящего воина, чтобы улучшить или продать его.</li>
       <li><b>Тактика.</b> Прижимайте танков к стенам (меньше врагов достаёт их сразу), а стрелков прячьте за их спинами.</li>
-      <li><b>Поле соперника.</b> Во время подготовки нажмите <b>«👁 Враг»</b> вверху справа, чтобы подсмотреть расстановку друга или бота.</li>
+      <li><b>Бой крупным планом и соперник.</b> В бою камера следит за вашей линией во всю ширину экрана. Нажмите <b>«👁 Враг»</b> вверху справа (или свайпните влево/вправо по полю), чтобы заглянуть к сопернику — если ваша волна отобьётся раньше, камера переключится на него сама.</li>
       <li><b>Наёмники, Король, Экономика.</b> Открываются шторкой снизу и не занимают место на поле.</li>
     </ul>
     <h3 class="h3">Матрица урона (атака × броня)</h3>${matrix}
@@ -783,7 +859,7 @@
     if (a === 'menu') {
       MP.leaveGame(); mode = 'bot';
       g = C.newGame(12345, { scale: gameScale, race: gameRace });
-      view = 'mine'; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null;
+      view = 'mine'; autoSwitchedRival = false; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null; swipeStart = null;
       hideWaveBanner(); renderDrawer(); renderPanel(); showMenu();
     }
     if (a === 'join') {
@@ -870,6 +946,16 @@
           if (a0.kills > k0) SFX.kill();
           if (a0.leaks > l0) SFX.leak();
         }
+        if (g.phase === 'day' && view === 'mine' && !autoSwitchedRival) {
+          const a1 = g.sides[1].arena;
+          if (a0 && a0.done && a1 && !a1.done) {
+            view = 'rival';
+            autoSwitchedRival = true;
+            renderPanel();
+            renderHUD();
+            toast('Твоя волна отбита! Смотрим бой врага…', false, 2200);
+          }
+        }
         updateBattleStats();
         if (g.phase !== 'day') { onPhase(); renderPanel(); }
       }
@@ -887,6 +973,8 @@
     brush: () => brushId,
     drawer: () => drawer,
     view: () => view,
+    battleView: () => battleView,
+    autoSwitched: () => autoSwitchedRival,
     auto() { if (g && g.phase === 'morning' && mode === 'bot') { C.botMorning(g, 0, 'balanced'); renderPanel(); } },
   };
   start();
