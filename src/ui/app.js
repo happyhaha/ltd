@@ -14,9 +14,9 @@
   };
 
   const BOT_STYLES = {
-    balanced:   { label: 'Баланс',   short: 'Бот · баланс', desc: 'Равномерно качает армию, рабочих и отправляет наёмников.' },
-    aggressive: { label: 'Агрессия', short: 'Бот · агресс.', desc: 'Больше рабочих, копит дерево и давит тяжёлыми наёмниками.' },
-    defensive:  { label: 'Защита',   short: 'Бот · защит.',  desc: 'Рано усиливает Короля и строит плотную линию обороны.' },
+    balanced:   { label: 'Баланс',   desc: 'Равномерно качает армию, рабочих и отправляет наёмников.' },
+    aggressive: { label: 'Агрессия', desc: 'Больше рабочих, копит дерево и давит тяжёлыми наёмниками.' },
+    defensive:  { label: 'Защита',   desc: 'Рано усиливает Короля и строит плотную линию обороны.' },
   };
 
   const fmt = n => Math.floor(n + 1e-6);
@@ -33,9 +33,12 @@
   };
 
   let g = null;
-  let view = 'both';
-  let tab = 'army';
-  let sel = null;
+  let view = 'mine';          // 'mine' | 'rival' | 'both'
+  let battleView = 'both';    // запоминаем выбранный вид боя между волнами
+  let brushId = null;         // активная карточка-«кисть» для быстрой постановки
+  let sel = null;             // выбранная клетка / стоящий воин { col, row }
+  let hoverCell = null;       // наведённая клетка (для призрака на ПК/стилусе)
+  let drawer = null;          // null | 'merc' | 'king' | 'eco'
   let sellConfirmId = null;
   let speed = 1;
   let paused = false;
@@ -46,7 +49,7 @@
   let gameScale = 1;
   let gameRace = C.ENABLED_RACES[0];
   let botStyle = 'balanced';
-  let panelState = { phase: null, wave: null, tab: null, mpReady: false };
+  let drawerState = { open: null, wave: null };
 
   const needsSellConfirm = u => u.builtWave !== g.wave || (u.spentWave === g.wave && u.spentAmount > C.FIGHTERS[u.typeId].cost.gold);
 
@@ -66,7 +69,7 @@
     renderMuteBtn();
   });
 
-  Render.init(cv, () => ({ g, view, sel }));
+  Render.init(cv, () => ({ g, view, sel, brushId, hoverCell }));
   MP.init({
     getGame: () => g,
     getMode: () => mode,
@@ -77,13 +80,14 @@
       gameScale = cfg.scale === 3 ? 3 : 1;
       gameRace = cfg.race || C.ENABLED_RACES[0];
       g = C.newGame(codeToSeed(cfg.code), { scale: gameScale, race: gameRace });
-      sel = null; sellConfirmId = null; tab = 'army'; shownPhase = null;
-      setView('both');
+      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; shownPhase = null;
+      view = 'mine';
       onPhase();
       renderPanel();
+      renderDrawer();
       toast(`Соперник на месте (${C.scaleCfg(gameScale).label}). Готовьтесь к 1-й волне!`, false, 3200);
     },
-    onRenderPanel: () => renderPanel(),
+    onRenderPanel: () => { renderPanel(); renderDrawer(); },
     onStartWave: () => startWave(),
     onShowHost: () => showHost(),
     onShowNoRoom: () => showNoRoom(),
@@ -97,6 +101,7 @@
     renderMuteBtn();
     const code = (location.hash.match(/^#z-([a-z0-9]{4,8})$/) || [])[1];
     g = C.newGame(12345, { scale: gameScale, race: gameRace });
+    view = 'mine';
     if (code) {
       mode = 'mp';
       showJoining(code);
@@ -104,13 +109,13 @@
     } else {
       showMenu();
     }
-    setView('both');
     renderPanel();
+    renderDrawer();
     shownPhase = g.phase + g.wave;
     requestAnimationFrame(loop);
   }
 
-  // ------------------------------------------------------------ шапка (HUD)
+  // ------------------------------------------------------------ компактная 2-строчная шапка (HUD)
   const hudCache = {};
   function setCache(key, val, apply) {
     if (hudCache[key] !== val) { hudCache[key] = val; apply(); }
@@ -119,35 +124,55 @@
   function renderHUD() {
     if (!g) return;
     const me = g.sides[0];
-    const rv = g.sides[1];
     const cfg = C.scaleCfg(g.scale);
     const isMorning = g.phase === 'morning';
+
+    const appEl = $('app');
+    const isBattleBoth = g.phase === 'day' && view === 'both';
+    setCache('appCls', isBattleBoth, () => {
+      if (appEl && appEl.classList) appEl.classList.toggle('is-battle-both', isBattleBoth);
+    });
 
     setCache('wave', `Волна ${Math.min(g.wave, C.MAX_WAVES)}/${C.MAX_WAVES}`, () => { $('hWave').textContent = hudCache.wave; });
     setCache('scale', cfg.label, () => { $('hScale').textContent = cfg.label; });
 
-    let phTxt = 'Подготовка';
-    let phCls = 'chip';
+    let tTxt = '';
+    let tCls = 'chip timer-pill';
     if (isMorning) {
-      phTxt = MP.isReady() ? 'Ждём…' : 'Подготовка';
-      if (g.prepLeft < 10 && !MP.isReady()) phCls = 'chip hot';
+      tTxt = MP.isReady() ? 'ждём…' : fmtMMSS(g.prepLeft);
+      if (g.prepLeft < 10 && !MP.isReady()) tCls = 'chip timer-pill hot';
     } else if (g.phase === 'day') {
       const rem = me.arena ? (me.arena.pending.length - me.arena.pi) + me.arena.attackersAlive : 0;
-      phTxt = rem > 0 ? `Бой · ост. ${rem}` : 'Бой';
+      tTxt = rem > 0 ? `ост. ${rem}` : 'бой';
     } else if (g.phase === 'evening') {
-      phTxt = 'Итоги';
+      tTxt = 'итоги';
     } else {
-      phTxt = 'Конец';
+      tTxt = 'конец';
     }
-    setCache('ph', phTxt + '|' + phCls, () => { $('hPhase').textContent = phTxt; $('hPhase').className = phCls; });
+    setCache('timer', tTxt + '|' + tCls, () => {
+      $('hTimer').textContent = tTxt;
+      $('hTimer').className = tCls;
+    });
 
-    setCache('prepOn', isMorning, () => { $('prepWrap').className = isMorning ? 'prep-row' : 'prep-row off'; });
+    // Кнопка быстрого взгляда на поле соперника (только во время подготовки)
+    const peekOn = isMorning;
+    const peekActive = isMorning && view === 'rival';
+    setCache('peek', peekOn + '|' + peekActive, () => {
+      const pb = $('bPeek');
+      if (!pb) return;
+      pb.className = peekOn ? 'peek-btn' : 'peek-btn off';
+      pb.setAttribute('aria-pressed', peekActive ? 'true' : 'false');
+      pb.textContent = peekActive ? '← Моё' : '👁 Враг';
+    });
+
+    setCache('prepOn', isMorning, () => { $('prepWrap').className = isMorning ? 'pbar-thin' : 'pbar-thin off'; });
     if (isMorning) {
-      const pTxt = MP.isReady() ? 'Ожидание соперника' : `Подготовка (${fmtMMSS(g.prepLeft)})`;
-      setCache('pTxt', pTxt, () => { $('prepTxt').textContent = pTxt; });
       const pW = (Math.max(0, Math.min(1, g.prepLeft / cfg.prepTime)) * 100).toFixed(1) + '%';
       const pCls = g.prepLeft < 10 ? 'hot' : g.prepLeft < 20 ? 'warn' : '';
-      setCache('pBar', pW + '|' + pCls, () => { $('prepBar').style.width = pW; $('prepBar').className = pCls; });
+      setCache('pBar', pW + '|' + pCls, () => {
+        $('prepBar').style.width = pW;
+        $('prepBar').className = pCls;
+      });
     }
 
     for (const i of [0, 1]) {
@@ -155,7 +180,7 @@
       const f = Math.max(0, s.kingHp) / Math.max(1, s.kingMaxHp);
       const w = (f * 100).toFixed(1) + '%';
       const cls = f < 0.3 ? 'bad' : f < 0.6 ? 'warn' : '';
-      const txt = `${fmt(Math.max(0, s.kingHp))}/${s.kingMaxHp}`;
+      const txt = String(fmt(Math.max(0, s.kingHp)));
       setCache('kb' + i, w + '|' + cls + '|' + txt, () => {
         $('hBar' + i).style.width = w;
         $('hBar' + i).className = cls;
@@ -164,171 +189,88 @@
     }
 
     const used = C.foodUsed(me);
+    const foodWarn = used >= me.foodCap ? ' class="warn"' : '';
     const resHtml =
       `<span>${ICO.gold}${fmt(me.gold)}</span>` +
       `<span>${ICO.lumber}${fmt(me.lumber)}</span>` +
-      `<span>${ICO.food}${used}/${me.foodCap}</span>` +
+      `<span${foodWarn}>${ICO.food}${used}/${me.foodCap}</span>` +
       `<span>${ICO.inc}+${me.income}</span>`;
     setCache('res0', resHtml, () => { $('hRes0').innerHTML = resHtml; });
-
-    const rvName = mode === 'mp' ? 'Соперник' : BOT_STYLES[botStyle].short;
-    setCache('rvName', rvName, () => { $('hRivalName').textContent = rvName; });
-
-    const rvSnap = (g.snap && g.snap[1]) || { units: rv.units, foodUsed: C.foodUsed(rv), foodCap: rv.foodCap, income: rv.income };
-    const opp = mode === 'mp' ? MP.mpOpp() : null;
-    const mpTag = mode === 'mp' ? (opp?.presence?.ready && opp.presence.wave === g.wave ? ' · готов' : ' · ждём') : '';
-    const rvInfo = mode === 'mp' && MP.isStarted() && !MP.linkOk()
-      ? 'нет связи…'
-      : isMorning
-        ? `бойцов ${rvSnap.units.length} · еда ${rvSnap.foodUsed}/${rvSnap.foodCap}${mpTag}`
-        : `бойцов ${rv.arena ? rv.arena.defendersAlive : rv.units.length} · +${rv.income} дох.`;
-    setCache('rvInfo', rvInfo, () => { $('hRival').textContent = rvInfo; });
   }
 
-  // ------------------------------------------------------------ вид (Оба / Моё / Враг)
-  function setView(v) { view = v; renderViews(); }
-  function renderViews() {
-    const opts = [['both', 'Оба'], ['mine', 'Моё'], ['rival', 'Враг']];
-    if (!opts.some(o => o[0] === view)) view = 'both';
-    $('views').innerHTML = opts.map(([k, t]) => `<button data-v="${k}" aria-pressed="${view === k}">${t}</button>`).join('');
-  }
-  $('views').addEventListener('click', e => {
-    const b = e.target.closest('button');
-    if (b) setView(b.dataset.v);
+  $('bPeek').addEventListener('click', () => {
+    if (!g || g.phase !== 'morning') return;
+    drawer = null;
+    sel = null;
+    sellConfirmId = null;
+    view = view === 'rival' ? 'mine' : 'rival';
+    renderPanel();
+    renderDrawer();
+    renderHUD();
   });
 
-  // ------------------------------------------------------------ панель
-  function waveBarHTML(waveNum) {
-    const w = C.waveSummary(waveNum, g.scale);
-    const atk = C.ATTACK[w.stats.attackType];
-    const arm = C.ARMOR[w.stats.armorType];
-    const tags = [];
-    if (w.isBoss) tags.push('<span class="wtag boss">БОСС</span>');
-    if (w.isAir) tags.push('<span class="wtag air">воздух</span>');
-    if (w.isRanged) tags.push('<span class="wtag ranged">дальний</span>');
-    if (w.isEndless) tags.push('<span class="wtag endless">финал</span>');
-    return `<div class="wave"><b>Волна ${w.wave}: ${w.nameRu} (${w.count} шт.)</b> ${tags.join(' ')}` +
-      `<span class="nw"><i class="dot" style="background:${atk.color}"></i>${w.stats.damageMin}-${w.stats.damageMax} ${atk.name.toLowerCase()}</span>` +
-      `<span class="nw"><i class="dot" style="background:${arm.color}"></i>${w.stats.armor} ${arm.short}</span>` +
-      `<span class="nw">ХП ${w.stats.hp}</span></div>`;
+  // ------------------------------------------------------------ выдвижная шторка (Наёмники / Король / Экономика)
+  function closeDrawer() {
+    if (!drawer) return;
+    drawer = null;
+    renderDrawer();
+    renderPanel();
+  }
+  function toggleDrawer(k) {
+    drawer = drawer === k ? null : k;
+    if (drawer && view === 'rival') view = 'mine';
+    renderDrawer();
+    renderPanel();
   }
 
-  function renderPanel() {
-    const P = $('panel');
-    if (!g) return;
-    const me = g.sides[0];
-    const rv = g.sides[1];
-    const cfg = C.scaleCfg(g.scale);
-    const mpReady = mode === 'mp' && MP.isReady();
-
-    if (g.phase === 'day') {
-      const a0 = me.arena;
-      const a1 = rv.arena;
-      P.innerHTML =
-        `<div class="speed">${[['pause', paused ? 'Дальше' : 'Пауза'], [1, '×1'], [2, '×2'], [4, '×4']].map(([k, t]) =>
-          `<button data-s="${k}" aria-pressed="${k === 'pause' ? paused : (!paused && speed === k)}">${t}</button>`).join('')}</div>` +
-        `<div class="stats">` +
-        `<div class="stat">Вы · бойцов <b id="dD0">${a0 ? a0.defendersAlive : 0}</b> · убийств <b id="dK0">${a0 ? a0.kills : 0}</b><br>прорывов <b id="dL0">${a0 ? a0.leaks : 0}</b> · дерево <b id="dW0">${fmt(me.lumber)}</b></div>` +
-        `<div class="stat r">Соперник · бойцов <b id="dD1">${a1 ? a1.defendersAlive : 0}</b><br>убийств <b id="dK1">${a1 ? a1.kills : 0}</b> · прорывов <b id="dL1">${a1 ? a1.leaks : 0}</b></div>` +
-        `</div>`;
-      panelState = { phase: g.phase, wave: g.wave, tab, mpReady };
+  function renderDrawer() {
+    const D = $('drawer');
+    const BG = $('drawerBg');
+    if (!D || !BG || !g) return;
+    if (!drawer || g.phase !== 'morning' || MP.isReady()) {
+      D.className = 'drawer';
+      D.setAttribute('aria-hidden', 'true');
+      BG.className = 'drawer-bg';
+      drawerState = { open: null, wave: g.wave };
       return;
     }
 
-    if (g.phase !== 'morning') {
-      P.innerHTML = '<p class="hint" style="text-align:center">…</p>';
-      panelState = { phase: g.phase, wave: g.wave, tab, mpReady };
-      return;
-    }
-
-    if (mpReady) {
-      P.innerHTML = waveBarHTML(g.wave) +
-        `<p class="hint" id="mpStat" style="text-align:center;margin:14px 0 8px">${MP.mpStatus()}</p>` +
-        `<div class="mp-wait"><button class="btn alt mp-cancel" data-cancel-ready="1">Отменить готовность</button><div id="mpMenu"></div></div>`;
-      panelState = { phase: g.phase, wave: g.wave, tab, mpReady };
-      return;
-    }
-
-    const keepScroll = panelState.phase === 'morning' && !panelState.mpReady && panelState.wave === g.wave && panelState.tab === tab;
-    const prevBody = keepScroll ? P.querySelector('.body') : null;
+    const keepScroll = drawerState.open === drawer && drawerState.wave === g.wave;
+    const prevBody = keepScroll ? D.querySelector('.drawer-body') : null;
     const prevScroll = prevBody ? prevBody.scrollTop : 0;
 
-    const tabs = [['army', 'Армия'], ['merc', 'Наёмники'], ['king', 'Король'], ['eco', 'Экономика']];
+    const me = g.sides[0];
+    const cfg = C.scaleCfg(g.scale);
     const usedFood = C.foodUsed(me);
+    let title = '';
+    let meta = '';
     let body = '';
 
-    if (tab === 'army') {
-      const u = sel && C.unitAt(me, sel.col, sel.row);
-      if (!sel) {
-        const val = C.armyValue(me);
-        body = `<p class="hint">Нажмите на клетку своего поля, чтобы поставить или улучшить воина. С началом волны бойцы оживут, столкнутся с врагами и вернутся на свои клетки после боя.</p>` +
-          `<p class="hint"><b>Тактика:</b> ставьте танков спереди и у стен (меньше врагов достаёт их сразу), а стрелков — за их спинами.</p>` +
-          `<p class="hint">Бойцов: <b>${me.units.length}</b> · ценность армии: <b>${val} зол.</b> · еда: <b>${usedFood}/${me.foodCap}</b></p>`;
-      } else if (!u) {
-        body = `<div class="opts">${me.palette.map(fid => {
-          const f = C.FIGHTERS[fid];
-          const s = f.stats;
-          const atk = C.ATTACK[s.attackType];
-          const arm = C.ARMOR[s.armorType];
-          const dis = me.gold < f.cost.gold || usedFood + f.foodCost > me.foodCap;
-          return `<button class="opt" data-build="${fid}" ${dis ? 'disabled' : ''}>` +
-            Render.unitBadge(f, 30, false) +
-            `<span class="tx2"><span class="t">T${f.tier} · ${f.nameRu}</span>` +
-            `<small class="c2"><span class="nw">${ICO.gold}${f.cost.gold}</span><span class="nw">${ICO.food}${f.foodCost}</span><span>ХП ${s.hp} · ${s.damageMin}-${s.damageMax}</span></small>` +
-            `<small><i class="dot" style="background:${atk.color}"></i>${atk.name.toLowerCase()} · <i class="dot" style="background:${arm.color}"></i>${arm.short}${s.isFlying ? ' · воздух' : ''}</small></span></button>`;
-        }).join('')}</div>`;
-      } else {
-        const f = C.FIGHTERS[u.typeId];
-        const s = f.stats;
-        const atk = C.ATTACK[s.attackType];
-        const arm = C.ARMOR[s.armorType];
-        const ref = C.refund(g, u);
-        const confirm = needsSellConfirm(u);
-        const armed = confirm && sellConfirmId === u.id;
-        const sellTxt = !confirm ? `Отменить +${ref}` : armed ? `Точно? +${ref}` : `Продать +${ref}`;
-        body = `<div class="li">` +
-          Render.unitBadge(f, 34, false) +
-          `<div class="tx"><b>${f.nameRu} (T${f.tier})</b>` +
-          `<small>ХП ${s.hp} · броня ${s.armor} (${arm.short}) · урон ${s.damageMin}-${s.damageMax} ${atk.name.toLowerCase()} · КД ${s.attackCooldown} · дальн. ${s.range}${s.isFlying ? ' · воздух' : ''}</small>` +
-          (f.abilityRu ? `<small style="color:#6d470c"><b>${f.abilityRu}</b></small>` : `<small>${f.roleRu}</small>`) +
-          `</div><button class="btn sm ${armed ? 'danger' : 'alt'}" data-sell="${u.id}">${sellTxt}</button></div>`;
-
-        if (f.upgradesTo.length === 0) {
-          body += '<p class="hint" style="margin:7px 2px 0">Максимальное улучшение этого бойца.</p>';
-        } else {
-          body += `<div class="opts" style="margin-top:6px">${f.upgradesTo.map(tid => {
-            const nf = C.FIGHTERS[tid];
-            const ns = nf.stats;
-            const df = nf.foodCost - f.foodCost;
-            const dis = me.gold < nf.cost.gold || usedFood + df > me.foodCap;
-            return `<button class="opt" data-up="${u.id}" data-target="${tid}" ${dis ? 'disabled' : ''}>` +
-              Render.unitBadge(nf, 30, false) +
-              `<span class="tx2"><span class="t">→ ${nf.nameRu}</span>` +
-              `<small class="c2"><span class="nw">${ICO.gold}${nf.cost.gold}</span>${df > 0 ? `<span class="nw">${ICO.food}+${df}</span>` : ''}<span>ХП ${ns.hp} · ${ns.damageMin}-${ns.damageMax}</span></small>` +
-              `<small>${nf.abilityRu || nf.roleRu}</small></span></button>`;
-          }).join('')}</div>`;
-        }
-      }
-    } else if (tab === 'merc') {
+    if (drawer === 'merc') {
+      title = 'Наёмники';
+      meta = `${ICO.lumber}${fmt(me.lumber)} · +${me.income} дох.`;
       const counts = {};
       me.ordered.forEach(id => { counts[id] = (counts[id] || 0) + 1; });
-      const renderGroup = (title, items) =>
-        `<div class="sec-lbl">${title}</div><div class="list">` +
+      const renderGroup = (label, items) =>
+        `<div class="sec-lbl">${label}</div><div class="list">` +
         items.map(m => {
           const unlocked = C.mercUnlocked(m, g.wave);
           const s = m.stats;
           const atk = C.ATTACK[s.attackType];
           const arm = C.ARMOR[s.armorType];
           const dis = !unlocked || me.lumber < m.lumberCost;
-          const lockTxt = unlocked ? '' : ` · откроется на в. ${m.unlockWave}`;
+          const lockTxt = unlocked ? '' : ` · с волны ${m.unlockWave}`;
           return `<div class="li ${unlocked ? '' : 'locked'}">${Render.unitBadge(m, 30, true)}` +
-            `<div class="tx"><b>${m.nameRu}${counts[m.id] ? ` ×${counts[m.id]}` : ''} <small style="display:inline;color:#3b7a2e">+${m.income} дох.</small></b>` +
+            `<div class="tx"><b>${m.nameRu}${counts[m.id] ? ` ×${counts[m.id]}` : ''} <small style="display:inline;color:#2f7a2a">+${m.income} дох.</small></b>` +
             `<small>ХП ${s.hp} · ${s.damageMin}-${s.damageMax} <i class="dot" style="background:${atk.color}"></i>· ${arm.short}${m.abilityRu ? ' · ' + m.abilityRu : ''}${lockTxt}</small></div>` +
             `<button class="btn sm" data-merc="${m.id}" ${dis ? 'disabled' : ''}>${ICO.lumber}${m.lumberCost}</button></div>`;
         }).join('') + '</div>';
-      body = renderGroup('Базовые бараки', C.MERCS.filter(m => m.barracks === 'basic')) +
+      body = `<p class="hint" style="margin-top:0">Отправка наёмника сопернику навсегда увеличивает ваш доход золота за волну.</p>` +
+        renderGroup('Базовые бараки', C.MERCS.filter(m => m.barracks === 'basic')) +
         renderGroup('Продвинутые бараки', C.MERCS.filter(m => m.barracks === 'advanced'));
-    } else if (tab === 'king') {
+    } else if (drawer === 'king') {
+      title = 'Король';
+      meta = `${fmt(me.kingHp)}/${me.kingMaxHp} ХП · ${ICO.lumber}${fmt(me.lumber)}`;
       const ks = C.kingState(me, cfg);
       const canHeal = me.healsLeft > 0 && me.kingHp < me.kingMaxHp - 1e-6;
       const healAmt = Math.round(me.kingMaxHp * cfg.healPct);
@@ -341,50 +283,196 @@
         `<small>Урон ${ks.dmgMin}-${ks.dmgMax} · реген ${ks.regen}/с · броня ${ks.armor} · автолечение при ≤25% ХП</small></div>` +
         `<button class="btn sm heal" data-kheal="1" ${canHeal ? '' : 'disabled'}>♥ ${me.healsLeft} (+${healAmt})</button></div>` +
         `<div class="list" style="margin-top:6px">` +
-        rows.map(([stat, title, desc]) => {
+        rows.map(([stat, nm, desc]) => {
           const lv = me.kingUpg[stat];
           const max = lv >= cfg.kingUpgMax;
-          return `<div class="li"><div class="tx"><b>${title} (${lv}/${cfg.kingUpgMax})</b><small>${desc} · +${cfg.kingUpgIncome} к доходу</small></div>` +
+          return `<div class="li"><div class="tx"><b>${nm} (${lv}/${cfg.kingUpgMax})</b><small>${desc} · +${cfg.kingUpgIncome} дох.</small></div>` +
             `<button class="btn sm" data-kup="${stat}" ${max || me.lumber < cfg.kingUpgLumber ? 'disabled' : ''}>${max ? 'макс.' : ICO.lumber + cfg.kingUpgLumber}</button></div>`;
         }).join('') + '</div>';
     } else {
+      title = 'Экономика';
+      meta = `${ICO.gold}${fmt(me.gold)} · ${ICO.lumber}${fmt(me.lumber)}`;
       const lu = C.ECONOMY.lumberUpgrades[me.lumberLv];
       const lps = C.lumberPerSec(me);
       const farmMax = me.foodCap >= cfg.maxFoodCap;
       const wispMax = me.wisps >= C.ECONOMY.wispMax;
       const wNext = C.waveSummary(g.wave, g.scale);
       body = `<div class="list">` +
-        `<div class="li"><div class="tx"><b>Рабочие (Wisps): ${me.wisps}/${C.ECONOMY.wispMax}</b><small>Добывают дерево во время боя: ${lps.toFixed(1)}/с (мин. 20 с за волну)</small></div>` +
+        `<div class="li"><div class="tx"><b>Рабочие (Wisps): ${me.wisps}/${C.ECONOMY.wispMax}</b><small>Добывают дерево в бою: ${lps.toFixed(1)}/с (мин. 20 с за волну)</small></div>` +
         `<button class="btn sm" data-wisp="1" ${wispMax || me.gold < C.ECONOMY.wispCost ? 'disabled' : ''}>${wispMax ? 'макс.' : ICO.gold + C.ECONOMY.wispCost}</button></div>` +
         `<div class="li"><div class="tx"><b>Добыча дерева: ур. ${me.lumberLv}/${C.ECONOMY.lumberUpgrades.length}</b><small>+1 дерева за цикл каждому рабочему</small></div>` +
         `<button class="btn sm" data-lump="1" ${!lu || me.gold < lu.goldCost || me.lumber < lu.lumberCost ? 'disabled' : ''}>${!lu ? 'макс.' : `${ICO.gold}${lu.goldCost} ${ICO.lumber}${lu.lumberCost}`}</button></div>` +
         `<div class="li"><div class="tx"><b>Ферма (еда): ${usedFood}/${me.foodCap}</b><small>Расширяет лимит армии на +${cfg.farmStep}</small></div>` +
         `<button class="btn sm" data-farm="1" ${farmMax || me.gold < cfg.farmGold || me.lumber < cfg.farmLumber ? 'disabled' : ''}>${farmMax ? 'макс.' : `${ICO.gold}${cfg.farmGold} ${ICO.lumber}${cfg.farmLumber}`}</button></div>` +
-        `<div class="li"><div class="tx"><b>Доход после волны: +${me.income + wNext.clearBonus} зол.</b><small>За зачистку ${wNext.clearBonus} + от наёмников и Короля ${me.income}</small></div></div>` +
+        `<div class="li"><div class="tx"><b>Доход после волны: +${me.income + wNext.clearBonus} зол.</b><small>Зачистка ${wNext.clearBonus} + наёмники и Король ${me.income}</small></div></div>` +
         `</div>`;
     }
 
-    P.innerHTML = waveBarHTML(g.wave) +
-      `<div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" aria-pressed="${tab === k}">${t}${k === 'merc' && me.ordered.length ? ' · ' + me.ordered.length : ''}</button>`).join('')}</div>` +
-      `<div class="body">${body}</div>` +
-      `<button class="btn go" id="bGo">Начать волну →</button>`;
+    D.innerHTML =
+      `<div class="drawer-hdr"><b>${title}</b><span class="drawer-meta">${meta}</span><button class="drawer-x" data-close-drawer="1" aria-label="Закрыть">×</button></div>` +
+      `<div class="drawer-body">${body}</div>`;
+    D.className = 'drawer on';
+    D.setAttribute('aria-hidden', 'false');
+    BG.className = 'drawer-bg on';
 
     if (keepScroll) {
-      const nb = P.querySelector('.body');
+      const nb = D.querySelector('.drawer-body');
       if (nb) nb.scrollTop = prevScroll;
     }
-    panelState = { phase: g.phase, wave: g.wave, tab, mpReady };
+    drawerState = { open: drawer, wave: g.wave };
+  }
+
+  $('drawerBg').addEventListener('click', closeDrawer);
+  $('drawer').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    const d = b.dataset;
+    if (d.closeDrawer) { closeDrawer(); return; }
+    let r = null;
+    if (d.merc) {
+      r = C.act(g, 0, { kind: 'merc', id: d.merc });
+      if (r.ok) toast(`Отправлен: ${r.msg.nameRu} (+${r.msg.income} дох.)`);
+    } else if (d.kup) {
+      r = C.act(g, 0, { kind: 'kingUp', stat: d.kup });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast('Король улучшен!'); }
+    } else if (d.kheal) {
+      r = C.act(g, 0, { kind: 'kingHeal' });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast(`Король исцелён: +${r.msg} ХП`); }
+    } else if (d.wisp) {
+      r = C.act(g, 0, { kind: 'wisp' });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.build(); toast('Новый рабочий!'); }
+    } else if (d.lump) {
+      r = C.act(g, 0, { kind: 'lumberUp' });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast('Добыча дерева улучшена'); }
+    } else if (d.farm) {
+      r = C.act(g, 0, { kind: 'farm' });
+      if (r.ok) { if (typeof SFX !== 'undefined') SFX.build(); toast(`Лимит еды: ${r.msg}`); }
+    }
+    if (r && !r.ok) toast(r.msg, true);
+    renderDrawer();
+    renderPanel();
+    renderHUD();
+  });
+
+  // ------------------------------------------------------------ компактный нижний док
+  function waveMiniHTML(waveNum) {
+    const w = C.waveSummary(waveNum, g.scale);
+    const atk = C.ATTACK[w.stats.attackType];
+    const arm = C.ARMOR[w.stats.armorType];
+    const tags = [];
+    if (w.isBoss) tags.push('<span class="wtag boss">БОСС</span>');
+    if (w.isAir) tags.push('<span class="wtag air">воздух</span>');
+    if (w.isRanged) tags.push('<span class="wtag ranged">дальн.</span>');
+    if (w.isEndless) tags.push('<span class="wtag endless">финал</span>');
+    return `<div class="wave-mini">` +
+      `<b>${w.nameRu} ×${w.count}</b>${tags.join('')}` +
+      `<span class="wm-r"><span class="nw"><i class="dot" style="background:${atk.color}"></i>${w.stats.damageMin}-${w.stats.damageMax}</span>` +
+      `<span class="nw"><i class="dot" style="background:${arm.color}"></i>${arm.short}</span>` +
+      `<span class="nw">ХП ${w.stats.hp}</span></span></div>`;
+  }
+
+  function renderPanel() {
+    const P = $('panel');
+    if (!g) return;
+    const me = g.sides[0];
+    const rv = g.sides[1];
+    const mpReady = mode === 'mp' && MP.isReady();
+
+    if (g.phase === 'day') {
+      const a0 = me.arena, a1 = rv.arena;
+      P.innerHTML =
+        `<div class="battle-dock">` +
+        `<div class="bcontrols">` +
+        `<nav class="views">${[['both', 'Оба'], ['mine', 'Моё'], ['rival', 'Враг']].map(([k, t]) =>
+          `<button data-v="${k}" aria-pressed="${view === k}">${t}</button>`).join('')}</nav>` +
+        `<div class="speed">${[['pause', paused ? '▶' : '⏸'], [1, '×1'], [2, '×2'], [4, '×4']].map(([k, t]) =>
+          `<button data-s="${k}" aria-pressed="${k === 'pause' ? paused : (!paused && speed === k)}">${t}</button>`).join('')}</div>` +
+        `</div>` +
+        `<div class="stats">` +
+        `<div class="stat">Вы · <b id="dD0">${a0 ? a0.defendersAlive : 0}</b> бойц. · убийств <b id="dK0">${a0 ? a0.kills : 0}</b> · прор. <b id="dL0">${a0 ? a0.leaks : 0}</b></div>` +
+        `<div class="stat r">Враг · <b id="dD1">${a1 ? a1.defendersAlive : 0}</b> бойц. · убийств <b id="dK1">${a1 ? a1.kills : 0}</b> · прор. <b id="dL1">${a1 ? a1.leaks : 0}</b></div>` +
+        `</div></div>`;
+      return;
+    }
+
+    if (g.phase !== 'morning') {
+      P.innerHTML = '<p class="hint" style="text-align:center;margin:10px 0">…</p>';
+      return;
+    }
+
+    if (mpReady) {
+      P.innerHTML = waveMiniHTML(g.wave) +
+        `<div class="mp-wait"><p class="hint" id="mpStat" style="text-align:center;margin:2px 0">${MP.mpStatus()}</p>` +
+        `<button class="btn alt mp-cancel" data-cancel-ready="1">Отменить готовность</button><div id="mpMenu"></div></div>`;
+      return;
+    }
+
+    const usedFood = C.foodUsed(me);
+    const selectedUnit = sel ? C.unitAt(me, sel.col, sel.row) : null;
+
+    let topBar = '';
+    if (selectedUnit) {
+      const f = C.FIGHTERS[selectedUnit.typeId];
+      const s = f.stats;
+      const atk = C.ATTACK[s.attackType];
+      const arm = C.ARMOR[s.armorType];
+      const ref = C.refund(g, selectedUnit);
+      const confirm = needsSellConfirm(selectedUnit);
+      const armed = confirm && sellConfirmId === selectedUnit.id;
+      const upsHtml = f.upgradesTo.length
+        ? f.upgradesTo.map(tid => {
+            const nf = C.FIGHTERS[tid];
+            const df = nf.foodCost - f.foodCost;
+            const dis = me.gold < nf.cost.gold || usedFood + df > me.foodCap;
+            return `<button class="sel-up" data-up="${selectedUnit.id}" data-target="${tid}" ${dis ? 'disabled' : ''}>` +
+              `<span>→ ${nf.nameRu}</span>` +
+              `<span class="up-c">${ICO.gold}${nf.cost.gold}${df > 0 ? ` +${df}е` : ''}</span></button>`;
+          }).join('')
+        : '<span class="sel-up-max">МАКС.</span>';
+      topBar = `<div class="sel-bar">` +
+        Render.unitBadge(f, 34, false) +
+        `<div class="sel-info"><b>T${f.tier} · ${f.nameRu}</b>` +
+        `<small>ХП ${s.hp} · ${s.damageMin}-${s.damageMax} <i class="dot" style="background:${atk.color}"></i>· ${arm.short} · д.${s.range}</small>` +
+        (f.abilityRu ? `<small class="sel-ab">${f.abilityRu}</small>` : `<small>${f.roleRu}</small>`) +
+        `</div>` +
+        `<div class="sel-acts">${upsHtml}` +
+        `<button class="sel-sell ${armed ? 'danger' : ''}" data-sell="${selectedUnit.id}"><span>${armed ? 'Точно?' : (confirm ? 'Продать' : 'Отмена')}</span><span>+${ref}g</span></button>` +
+        `<button class="sel-x" data-clear-sel="1" aria-label="Закрыть">×</button></div></div>`;
+    } else {
+      topBar = `<div class="brush-bar">` + me.palette.map(fid => {
+        const f = C.FIGHTERS[fid];
+        const cant = me.gold < f.cost.gold || usedFood + f.foodCost > me.foodCap;
+        const active = brushId === fid;
+        const shortName = f.nameRu.split(' ')[0];
+        return `<button class="bcard ${cant ? 'cant' : ''}" data-brush="${fid}" aria-pressed="${active}">` +
+          `<span class="tier">T${f.tier}</span>` +
+          `<span class="food-pip">${f.foodCost}е</span>` +
+          Render.unitBadge(f, 26, false) +
+          `<span class="bname">${shortName}</span>` +
+          `<span class="bcost">${ICO.gold}${f.cost.gold}</span></button>`;
+      }).join('') + `</div>`;
+    }
+
+    const kingDot = me.kingHp < me.kingMaxHp && me.healsLeft > 0 ? '<span class="pip"></span>' : '';
+    const ecoDot = usedFood >= me.foodCap ? '<span class="pip amber"></span>' : '';
+    const mercBdg = me.ordered.length > 0 ? `<span class="bdg">${me.ordered.length}</span>` : '';
+
+    P.innerHTML = waveMiniHTML(g.wave) + topBar +
+      `<div class="dock-actions">` +
+      `<button class="dact" data-drawer="merc" aria-pressed="${drawer === 'merc'}">Наёмники${mercBdg}</button>` +
+      `<button class="dact" data-drawer="king" aria-pressed="${drawer === 'king'}">Король${kingDot}</button>` +
+      `<button class="dact" data-drawer="eco" aria-pressed="${drawer === 'eco'}">Экон.${ecoDot}</button>` +
+      `<button class="go" id="bGo">В бой →</button>` +
+      `</div>`;
   }
 
   function updateBattleStats() {
     if (g.phase !== 'day') return;
-    const me = g.sides[0], rv = g.sides[1];
-    const a0 = me.arena, a1 = rv.arena;
+    const a0 = g.sides[0].arena, a1 = g.sides[1].arena;
     if (!$('dD0')) return;
     $('dD0').textContent = a0 ? a0.defendersAlive : 0;
     $('dK0').textContent = a0 ? a0.kills : 0;
     $('dL0').textContent = a0 ? a0.leaks : 0;
-    $('dW0').textContent = fmt(me.lumber);
     $('dD1').textContent = a1 ? a1.defendersAlive : 0;
     $('dK1').textContent = a1 ? a1.kills : 0;
     $('dL1').textContent = a1 ? a1.leaks : 0;
@@ -395,17 +483,51 @@
     if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.cancelReady) { MP.mpCancelReady(); return; }
-    if (d.menu) { MP.leaveGame(); mode = 'bot'; g = C.newGame(12345, { scale: gameScale, race: gameRace }); sel = null; sellConfirmId = null; shownPhase = null; hideWaveBanner(); renderPanel(); showMenu(); return; }
-    if (d.tab) { tab = d.tab; sellConfirmId = null; renderPanel(); return; }
-    if (d.s) { if (d.s === 'pause') paused = !paused; else { speed = +d.s; paused = false; } renderPanel(); return; }
+    if (d.menu) {
+      MP.leaveGame(); mode = 'bot';
+      g = C.newGame(12345, { scale: gameScale, race: gameRace });
+      view = 'mine'; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null;
+      hideWaveBanner(); renderDrawer(); renderPanel(); showMenu(); return;
+    }
+    if (d.v) {
+      view = d.v;
+      if (g.phase === 'day') battleView = d.v;
+      renderPanel(); renderHUD(); return;
+    }
+    if (d.s) {
+      if (d.s === 'pause') paused = !paused; else { speed = +d.s; paused = false; }
+      renderPanel(); return;
+    }
+    if (d.drawer) { toggleDrawer(d.drawer); return; }
+    if (d.clearSel) { sel = null; sellConfirmId = null; renderPanel(); return; }
     if (b.id === 'bGo') { beginDay(); return; }
 
+    if (d.brush) {
+      const fid = d.brush;
+      if (view === 'rival') view = 'mine';
+      if (drawer) { drawer = null; renderDrawer(); }
+      // Если выбрана пустая клетка — сразу строим туда и оставляем кисть активной
+      if (sel && !C.unitAt(g.sides[0], sel.col, sel.row)) {
+        const res = C.act(g, 0, { kind: 'build', typeId: fid, col: sel.col, row: sel.row });
+        if (res.ok) {
+          if (typeof SFX !== 'undefined') SFX.build();
+          sel = null;
+          brushId = fid;
+        } else {
+          toast(res.msg, true);
+        }
+      } else {
+        sel = null;
+        sellConfirmId = null;
+        brushId = brushId === fid ? null : fid;
+      }
+      renderPanel();
+      renderHUD();
+      return;
+    }
+
     let r = null;
-    if (d.build && sel) {
-      r = C.act(g, 0, { kind: 'build', typeId: d.build, col: sel.col, row: sel.row });
-      sellConfirmId = null;
-      if (r.ok && typeof SFX !== 'undefined') SFX.build();
-    } else if (d.up) {
+    if (d.up) {
       r = C.act(g, 0, { kind: 'upgrade', id: +d.up, targetId: d.target });
       sellConfirmId = null;
       if (r.ok && typeof SFX !== 'undefined') SFX.upgrade();
@@ -421,51 +543,70 @@
       sellConfirmId = null;
       r = C.act(g, 0, { kind: 'sell', id: uid });
       if (r.ok) {
+        sel = null;
         if (typeof SFX !== 'undefined') SFX.sell();
         toast((confirm ? 'Продано: +' : 'Отменено: +') + r.msg + ' зол.');
       }
-    } else if (d.merc) {
-      r = C.act(g, 0, { kind: 'merc', id: d.merc });
-      if (r.ok) toast(`Отправлен: ${r.msg.nameRu} (+${r.msg.income} дох.)`);
-    } else if (d.kup) {
-      r = C.act(g, 0, { kind: 'kingUp', stat: d.kup });
-      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast('Король улучшен!'); }
-    } else if (d.kheal) {
-      r = C.act(g, 0, { kind: 'kingHeal' });
-      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast(`Король исцелён: +${r.msg} ХП`); }
-    } else if (d.wisp) {
-      r = C.act(g, 0, { kind: 'wisp' });
-      if (r.ok) { if (typeof SFX !== 'undefined') SFX.build(); toast('Новый рабочий! (+добыча дерева)'); }
-    } else if (d.lump) {
-      r = C.act(g, 0, { kind: 'lumberUp' });
-      if (r.ok) { if (typeof SFX !== 'undefined') SFX.upgrade(); toast('Добыча дерева улучшена'); }
-    } else if (d.farm) {
-      r = C.act(g, 0, { kind: 'farm' });
-      if (r.ok) { if (typeof SFX !== 'undefined') SFX.build(); toast(`Ферма улучшена: лимит еды ${r.msg}`); }
     }
     if (r && !r.ok) toast(r.msg, true);
     renderPanel();
     renderHUD();
   });
 
+  // Касание / клик по полю: постановка «кистью» или выбор воина для улучшения
   cv.addEventListener('pointerdown', e => {
     if (!g || g.phase !== 'morning' || MP.isReady()) return;
+    if (drawer) { closeDrawer(); return; }
+    if (view === 'rival') {
+      view = 'mine';
+      renderPanel();
+      renderHUD();
+      return;
+    }
     const rect = cv.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
-    const R = Render.rects({ g, view, sel }).find(r => r.si === 0);
-    if (!R) {
-      toast('Переключитесь на «Оба» или «Моё», чтобы строить.');
-      return;
-    }
+    const R = Render.rects({ g, view, sel, brushId, hoverCell }).find(r => r.si === 0);
+    if (!R) return;
     const c = Render.tapCell(R, px, py);
     sellConfirmId = null;
-    if (!c) sel = null;
-    else if (sel && sel.col === c.col && sel.row === c.row) sel = null;
-    else sel = c;
-    tab = 'army';
-    renderPanel();
+    if (!c) {
+      sel = null;
+      renderPanel();
+      return;
+    }
+    const existing = C.unitAt(g.sides[0], c.col, c.row);
+    if (existing) {
+      sel = (sel && sel.col === c.col && sel.row === c.row) ? null : c;
+      renderPanel();
+      return;
+    }
+    if (brushId) {
+      const res = C.act(g, 0, { kind: 'build', typeId: brushId, col: c.col, row: c.row });
+      if (res.ok) {
+        if (typeof SFX !== 'undefined') SFX.build();
+        sel = null;
+      } else {
+        toast(res.msg, true);
+      }
+      renderPanel();
+      renderHUD();
+    } else {
+      sel = c;
+      renderPanel();
+    }
   });
+
+  cv.addEventListener('pointermove', e => {
+    if (!g || g.phase !== 'morning' || view !== 'mine' || e.pointerType === 'touch') {
+      hoverCell = null;
+      return;
+    }
+    const rect = cv.getBoundingClientRect();
+    const R = Render.rects({ g, view, sel, brushId, hoverCell }).find(r => r.si === 0);
+    hoverCell = R ? Render.tapCell(R, e.clientX - rect.left, e.clientY - rect.top) : null;
+  });
+  cv.addEventListener('pointerleave', () => { hoverCell = null; });
 
   // ------------------------------------------------------------ фазы
   function mercList(ids) {
@@ -476,17 +617,22 @@
 
   function beginDay() {
     if (g.phase !== 'morning') return;
-    if (mode === 'mp') { sel = null; sellConfirmId = null; MP.mpReady(); return; }
+    drawer = null;
+    renderDrawer();
+    if (mode === 'mp') { sel = null; brushId = null; sellConfirmId = null; MP.mpReady(); return; }
     startWave();
   }
 
   function startWave() {
-    sel = null; sellConfirmId = null; hideWaveBanner();
+    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null;
+    hideWaveBanner();
+    renderDrawer();
     C.startDay(g);
     acc = 0; paused = false;
+    view = battleView || 'both';
     if (typeof SFX !== 'undefined') SFX.waveStart();
-    setView('both');
     renderPanel();
+    renderHUD();
     const inc = g.sides[0].incoming;
     if (inc.length) toast('Соперник прислал: ' + mercList(inc), true, 3500);
     else toast(`Волна ${g.wave} пошла!`);
@@ -499,18 +645,19 @@
       const ha = g.sides[0].history.at(-1);
       const hb = g.sides[1].history.at(-1);
       C.nextMorning(g);
-      tab = 'army'; sel = null; sellConfirmId = null;
+      sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null;
+      view = 'mine';
       if (mode === 'bot') C.botMorning(g, 1, botStyle);
       else MP.resetWaveReady(g.wave);
       shownPhase = g.phase + g.wave;
+      renderDrawer();
       renderPanel();
       renderHUD();
       if (ha) showWaveBanner(doneWave, ha, hb);
       return;
     }
     shownPhase = g.phase + g.wave;
-    if (g.phase === 'over') { hideWaveBanner(); showOver(); }
-    renderViews();
+    if (g.phase === 'over') { hideWaveBanner(); drawer = null; renderDrawer(); showOver(); }
   }
 
   function startBot() {
@@ -520,9 +667,10 @@
     mode = 'bot';
     g = C.newGame((Math.random() * 1e9) | 0, { scale: gameScale, race: gameRace });
     C.botMorning(g, 1, botStyle);
-    sel = null; sellConfirmId = null; tab = 'army'; shownPhase = null;
-    setView('both');
+    sel = null; brushId = null; hoverCell = null; drawer = null; sellConfirmId = null; shownPhase = null;
+    view = 'mine';
     onPhase();
+    renderDrawer();
     renderPanel();
     renderHUD();
   }
@@ -537,7 +685,7 @@
       `<button type="button" data-bstyle="${k}" aria-pressed="${botStyle === k}">${info.label}</button>`).join('');
     const race = C.RACE_BY_ID[gameRace];
     openOv(`<h2>Застава · Legion TD</h2>
-    <p class="lead">Живой автобатлер 1 на 1: воины сражаются, сталкиваются, закрывают стрелков и возвращаются на клетки после каждой волны.</p>
+    <p class="lead">Живой автобатлер 1 на 1: воины сталкиваются, закрывают стрелков и восстанавливаются после каждой волны.</p>
     <div class="race-pill">Раса: ${race.nameRu} (${race.name}) · первая из 14</div>
     <div class="sec-lbl" style="margin-top:8px">Масштаб игры (для бота и для друга)</div>
     <div class="bstyles two" role="group" aria-label="Масштаб">${scaleBtns}</div>
@@ -545,13 +693,13 @@
     <div class="sec-lbl">Стиль бота</div>
     <div class="bstyles" role="group" aria-label="Стиль бота">${styleBtns}</div>
     <p class="bdesc" id="botDesc">${BOT_STYLES[botStyle].desc}</p>
-    <button class="btn go" data-a="bot">Играть против бота</button>
-    <button class="btn go" style="background:linear-gradient(180deg,#3d8a34,#286422);border-color:#1e4a19" data-a="host">Играть с другом (${C.SCALES[gameScale].label})</button>
-    <div class="row" style="margin-top:10px">
+    <button class="btn go full" data-a="bot">Играть против бота</button>
+    <button class="btn go full" style="margin-top:6px;background:linear-gradient(180deg,#3d8a34,#286422);border-color:#1e4a19" data-a="host">Играть с другом (${C.SCALES[gameScale].label})</button>
+    <div class="row" style="margin-top:9px">
       <input id="iCode" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="код из 4 цифр" autocomplete="off" style="flex:1;height:42px;border-radius:10px;border:2px solid var(--line);padding:0 12px;font:15px Rubik;background:var(--paper);user-select:text">
       <button class="btn" data-a="join">Войти</button>
     </div>
-    <p class="proto">Кнопка «?» вверху открывает правила, таблицу урона и список бойцов.</p>`);
+    <p class="proto">Нажмите «?» в игре: правила, матрица урона и список бойцов.</p>`);
   }
 
   function showHost() {
@@ -562,7 +710,7 @@
     openOv(`<h2>Игра с другом · ${cfg.label}</h2>
     <p class="lead">Масштаб матча: <b>${cfg.name}</b>. Отправьте другу ссылку — матч начнётся сразу, как он подключится.</p>
     <input id="iLink" readonly value="${link}" style="width:100%;height:42px;border-radius:10px;border:2px solid var(--line);padding:0 10px;font:13.5px Rubik;background:var(--paper);user-select:text">
-    <button class="btn go" data-a="copy">Скопировать ссылку</button>
+    <button class="btn go full" style="margin-top:8px" data-a="copy">Скопировать ссылку</button>
     <p class="lead" style="margin-top:12px">Код игры: <b style="font-size:28px;letter-spacing:.15em">${code}</b><br>Друг вводит его в меню: «Войти».</p>
     <p class="hint">Ждём друга…</p>
     <button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Отмена</button>`);
@@ -572,10 +720,10 @@
     openOv(`<h2>Подключение</h2><p class="lead">Входим в игру <b>${code}</b>…</p><p class="hint">Масштаб (1× или ×3) автоматически подхватится от создателя комнаты.</p><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">В меню</button>`);
   }
   function showNoRoom() {
-    openOv(`<h2>Нет связи</h2><p class="lead">Игра с другом сейчас недоступна.</p><p>Проверьте интернет и попробуйте создать комнату заново.</p><button class="btn go" data-a="bot">Играть против бота</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">В меню</button>`);
+    openOv(`<h2>Нет связи</h2><p class="lead">Игра с другом сейчас недоступна.</p><p>Проверьте интернет и попробуйте создать комнату заново.</p><button class="btn go full" data-a="bot">Играть против бота</button><button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">В меню</button>`);
   }
   function showBusy() {
-    openOv(`<h2>Игра уже идёт</h2><p class="lead">К этой комнате уже подключился другой игрок.</p><button class="btn go" data-a="menu">В меню</button>`);
+    openOv(`<h2>Игра уже идёт</h2><p class="lead">К этой комнате уже подключился другой игрок.</p><button class="btn go full" data-a="menu">В меню</button>`);
   }
 
   function showIntro() {
@@ -593,15 +741,14 @@
 
     openOv(`<h2>Правила · Legion TD</h2>
     <ul>
-      <li><b>Живые воины.</b> Расставляйте бойцов на сетке 8×10. Когда волна стартует, они оживают, бегут в бой и после раунда полностью восстанавливаются на своих клетках.</li>
-      <li><b>Расстановка решает всё.</b> Юниты физически сталкиваются и упираются в стены. Прижим танка к стене снижает число врагов вокруг него; стрелки за спиной танков живут весь бой.</li>
-      <li><b>Экономика.</b> Рабочие (Wisps) добывают дерево во время боя. За дерево вы отправляете наёмников сопернику (они навсегда увеличивают доход золота!) или усиливаете Короля.</li>
-      <li><b>Фермы.</b> Каждый боец занимает еду. Если лимит заполнен, улучшите ферму во вкладке «Экономика».</li>
-      <li><b>Король.</b> Прорвавшиеся враги бьют Короля. Есть 2 заряда лечения (срабатывают вручную или автоматически при ≤25% ХП).</li>
+      <li><b>Быстрая расстановка.</b> Выберите бойца внизу и просто тапайте по клеткам — они ставятся один за другим. Нажмите на стоящего воина, чтобы улучшить или продать его.</li>
+      <li><b>Тактика.</b> Прижимайте танков к стенам (меньше врагов достаёт их сразу), а стрелков прячьте за их спинами.</li>
+      <li><b>Поле соперника.</b> Во время подготовки нажмите <b>«👁 Враг»</b> вверху справа, чтобы подсмотреть расстановку друга или бота.</li>
+      <li><b>Наёмники, Король, Экономика.</b> Открываются шторкой снизу и не занимают место на поле.</li>
     </ul>
     <h3 class="h3">Матрица урона (атака × броня)</h3>${matrix}
     <h3 class="h3">Раса «${race.nameRu}» (T1–T6)</h3><ul class="sm">${unitsList}</ul>
-    <button class="btn go" data-a="close">Продолжить</button>
+    <button class="btn go full" data-a="close">Продолжить</button>
     <button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">Выйти в меню (сменить масштаб)</button>`);
   }
 
@@ -625,7 +772,6 @@
         botStyle = k;
         $('sheet').querySelectorAll('[data-bstyle]').forEach(el => el.setAttribute('aria-pressed', el.dataset.bstyle === k ? 'true' : 'false'));
         const d = $('botDesc'); if (d) d.textContent = BOT_STYLES[k].desc;
-        renderHUD();
       }
       return;
     }
@@ -634,7 +780,12 @@
     if (a === 'again') { if (mode === 'bot') startBot(); else { MP.leaveGame(); showMenu(); } }
     if (a === 'bot') startBot();
     if (a === 'host') { MP.leaveGame(); showHost(); }
-    if (a === 'menu') { MP.leaveGame(); mode = 'bot'; g = C.newGame(12345, { scale: gameScale, race: gameRace }); sel = null; sellConfirmId = null; shownPhase = null; hideWaveBanner(); renderPanel(); showMenu(); }
+    if (a === 'menu') {
+      MP.leaveGame(); mode = 'bot';
+      g = C.newGame(12345, { scale: gameScale, race: gameRace });
+      view = 'mine'; sel = null; brushId = null; drawer = null; sellConfirmId = null; shownPhase = null;
+      hideWaveBanner(); renderDrawer(); renderPanel(); showMenu();
+    }
     if (a === 'join') {
       const v = ($('iCode').value || '').replace(/\D/g, '');
       if (!/^[0-9]{4}$/.test(v)) { toast('Код — 4 цифры', true); return; }
@@ -662,7 +813,7 @@
       `<span class="wb-val">${ICO.lumber}+${fmt(ha.lumberEarned)}</span>`,
     ];
     if (ha.healsUsed > 0) parts.push(`<span>лечение ×${ha.healsUsed}</span>`);
-    if (hb && hb.leaks > 0) parts.push(`<span>у соперника прорывов: ${hb.leaks}</span>`);
+    if (hb && hb.leaks > 0) parts.push(`<span>у врага прорвалось: ${hb.leaks}</span>`);
     el.innerHTML = `<div class="wb-top"><span>${head}</span><span>×</span></div><div class="wb-sub">${parts.join(' ')}</div>`;
     el.className = 'on' + (clean ? '' : ' warn');
     clearTimeout(wbTimer);
@@ -683,7 +834,7 @@
     ${row('Ценность армии', C.armyValue(a), C.armyValue(b))}
     ${row('Всего золота', fmt(a.earnedTotal), fmt(b.earnedTotal))}
     ${row('Наёмников отправлено', a.sentTotal, b.sentTotal)}</div>
-    <button class="btn go" data-a="again">Сыграть ещё</button>
+    <button class="btn go full" data-a="again">Сыграть ещё</button>
     <button class="btn alt" style="width:100%;margin-top:8px" data-a="menu">В меню</button>`);
   }
 
@@ -733,6 +884,9 @@
     scale: () => gameScale,
     wave: () => g?.wave,
     phase: () => g?.phase,
+    brush: () => brushId,
+    drawer: () => drawer,
+    view: () => view,
     auto() { if (g && g.phase === 'morning' && mode === 'bot') { C.botMorning(g, 0, 'balanced'); renderPanel(); } },
   };
   start();

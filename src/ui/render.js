@@ -1,5 +1,7 @@
-// Отрисовка двух параллельных линий WC3 Legion TD (8×16 клеток), живых воинов,
-// снарядов, эффектов, Короля и SVG-бейджей для интерфейса.
+// Отрисовка линий WC3 Legion TD:
+// - На фазе подготовки камера крупно приближает сетку 8×10 (44–64 px на клетку даже на телефоне).
+// - В бою (или в режиме «Оба») плавно показывает полное поле 8×16 и обе параллельные линии рядом.
+// - Поддерживает призрак бойца в режиме «кисти» и подсветку дальности / ауры.
 const Render = (function () {
   'use strict';
   const C = Core;
@@ -11,7 +13,7 @@ const Render = (function () {
 
   let cv = null;
   let cx = null;
-  let getState = () => ({ g: null, view: 'both', sel: null });
+  let getState = () => ({ g: null, view: 'mine', sel: null, brushId: null, hoverCell: null });
 
   function init(canvas, stateFn) {
     cv = canvas;
@@ -34,16 +36,44 @@ const Render = (function () {
     return { W, H, dpr };
   }
 
-  // Геометрия 1 или 2 параллельных линий 1024×2048 (1:2)
+  // Единое преобразование мировых координат в экранные с учётом обрезки камеры (vy0)
+  const sx = (R, wx) => R.x + wx * R.scale;
+  const sy = (R, wy) => R.y + (wy - R.vy0) * R.scale;
+
+  // Геометрия 1 или 2 линий. На подготовке (при view !== 'both') камера обрезает пустой спавн и цитадель.
   function rects(st) {
     const s = st || getState();
     const g = s.g;
     if (!cv || !g) return [];
     const W = cv.clientWidth || 320;
     const H = cv.clientHeight || 480;
-    const padX = 10;
-    const padY = 18;
-    const gap = 14;
+
+    const isZoomedPrep = g.phase === 'morning' && s.view !== 'both';
+    if (isZoomedPrep) {
+      const vy0 = G.buildY0 - 52; // 332
+      const vy1 = G.buildY0 + G.buildRows * G.cell + 44; // 1708
+      const vw = G.width; // 1024
+      const vh = vy1 - vy0; // 1376
+      const scale = Math.max(0.08, Math.min((W - 18) / vw, (H - 12) / vh));
+      const lw = vw * scale;
+      const lh = vh * scale;
+      return [{
+        si: s.view === 'rival' ? 1 : 0,
+        scale,
+        x: (W - lw) / 2,
+        y: (H - lh) / 2,
+        w: lw,
+        h: lh,
+        vy0,
+        vh,
+        cell: G.cell * scale,
+        zoomed: true,
+      }];
+    }
+
+    const padX = 8;
+    const padY = 16;
+    const gap = 12;
     const show = s.view === 'both' ? [0, 1] : s.view === 'rival' ? [1] : [0];
     const n = show.length;
     const availW = (W - padX * 2 - gap * (n - 1)) / n;
@@ -53,7 +83,7 @@ const Render = (function () {
     const lh = G.height * scale;
     const totalW = lw * n + gap * (n - 1);
     const x0 = (W - totalW) / 2;
-    const y0 = (H - lh) / 2 + 4;
+    const y0 = (H - lh) / 2 + 5;
     return show.map((si, idx) => ({
       si,
       scale,
@@ -61,13 +91,16 @@ const Render = (function () {
       y: y0,
       w: lw,
       h: lh,
+      vy0: 0,
+      vh: G.height,
       cell: G.cell * scale,
+      zoomed: false,
     }));
   }
 
   function tapCell(R, px, py) {
     const wx = (px - R.x) / R.scale;
-    const wy = (py - R.y) / R.scale;
+    const wy = (py - R.y) / R.scale + R.vy0;
     if (wx < 0 || wx >= G.width) return null;
     if (wy < G.buildY0 || wy >= G.buildY0 + G.buildRows * G.cell) return null;
     const col = Math.floor(wx / G.cell);
@@ -76,7 +109,6 @@ const Render = (function () {
     return { col, row };
   }
 
-  // Компактные цвета ролей/юнитов (работает для всех рас по типу атаки/дальности)
   function unitFillColor(typeId, team, kind, atkType) {
     if (kind === 'king') return '#d4a017';
     if (team === 0) {
@@ -93,16 +125,6 @@ const Render = (function () {
     return (C.ATTACK[atkType] && C.ATTACK[atkType].color) || '#b83c32';
   }
 
-  function unitGlyph(info) {
-    if (info.isKing) return 'K';
-    if (info.isBoss) return 'B';
-    if (info.isAura) return '★';
-    if (info.isFlying) return '▲';
-    if (info.isRanged) return '◎';
-    return '■';
-  }
-
-  // Мини-бейдж для карточек и кнопок UI (без внешних файлов)
   function unitBadge(entity, size, isMerc) {
     const s = size || 30;
     const st = entity.stats || {};
@@ -110,28 +132,56 @@ const Render = (function () {
     const armCol = (C.ARMOR[st.armorType] && C.ARMOR[st.armorType].color) || '#666';
     const fill = isMerc ? '#9c5b14' : unitFillColor(entity.id, 0, 'fighter', st.attackType);
     const isAura = entity.id === 'h00P' || entity.id === 'h00Z' || entity.id === 'h04V';
-    const glyph = entity.isBoss ? '♛' : isAura ? '★' : st.isFlying ? '▲' : st.range > 200 ? '◎' : '🛡';
-    const glyphSvg = glyph === '🛡'
-      ? `<path d="M12 6l5 2v4c0 3.2-2.2 5.4-5 6.4-2.8-1-5-3.2-5-6.4V8l5-2z" fill="#fff7e2" fill-opacity=".92"/>`
-      : `<text x="12" y="16" text-anchor="middle" font-size="11" font-weight="700" fill="#fff7e2" font-family="system-ui,sans-serif">${glyph}</text>`;
+    const glyphSvg = isAura
+      ? `<text x="12" y="16" text-anchor="middle" font-size="11" font-weight="700" fill="#fff7e2" font-family="system-ui,sans-serif">★</text>`
+      : st.isFlying
+        ? `<path d="M12 6.5l5.5 9-5.5-2.5-5.5 2.5z" fill="#fff7e2" fill-opacity=".92"/>`
+        : st.range > 200
+          ? `<circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff7e2" stroke-width="2"/><circle cx="12" cy="12" r="1.6" fill="#fff7e2"/>`
+          : `<path d="M12 6l5 2v4c0 3.2-2.2 5.4-5 6.4-2.8-1-5-3.2-5-6.4V8l5-2z" fill="#fff7e2" fill-opacity=".92"/>`;
     return `<svg class="ubadge" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">` +
       `<circle cx="12" cy="12" r="10.5" fill="${fill}" stroke="${armCol}" stroke-width="2.4"/>` +
       `<circle cx="19" cy="5" r="3.4" fill="${atkCol}" stroke="#1f1710" stroke-width="1"/>` +
       glyphSvg + `</svg>`;
   }
 
-  function drawLaneBackground(R, g, sideIdx, sel) {
+  function drawRangeAndAura(R, f, cxu, cyu, sc, isGhost) {
+    const rng = (f.stats.range > 200 ? f.stats.range : (f.stats.range <= 128 ? f.radius + 36 : f.radius + 78)) * sc;
+    cx.save();
+    cx.beginPath();
+    cx.arc(cxu, cyu, rng, 0, Math.PI * 2);
+    cx.fillStyle = isGhost ? 'rgba(130, 230, 140, 0.08)' : 'rgba(255, 240, 190, 0.07)';
+    cx.fill();
+    cx.strokeStyle = isGhost ? 'rgba(155, 245, 165, 0.6)' : 'rgba(255, 232, 160, 0.62)';
+    cx.lineWidth = 1.4;
+    cx.setLineDash([4, 4]);
+    cx.stroke();
+
+    if (f.id === 'h00P' || f.id === 'h00Z') {
+      cx.beginPath();
+      cx.arc(cxu, cyu, 500 * sc, 0, Math.PI * 2);
+      cx.fillStyle = 'rgba(240, 195, 50, 0.08)';
+      cx.fill();
+      cx.strokeStyle = 'rgba(245, 200, 66, 0.72)';
+      cx.lineWidth = 1.6;
+      cx.setLineDash([6, 4]);
+      cx.stroke();
+    }
+    cx.restore();
+  }
+
+  function drawLaneBackground(R, g, sideIdx, st) {
     const sc = R.scale;
     const isMine = sideIdx === 0;
     const x = R.x;
     const y = R.y;
     const w = R.w;
     const h = R.h;
-    const wallW = Math.max(4, 16 * sc);
+    const wallW = Math.max(5, Math.min(14, 18 * sc));
 
     // Тень под линией
     cx.save();
-    cx.fillStyle = 'rgba(0,0,0,0.42)';
+    cx.fillStyle = 'rgba(0,0,0,0.44)';
     cx.beginPath();
     cx.roundRect(x - wallW + 2, y + 3, w + wallW * 2, h + 4, 8);
     cx.fill();
@@ -140,156 +190,212 @@ const Render = (function () {
     // Базовое поле (тёплый мох/луг)
     const bg = cx.createLinearGradient(x, y, x, y + h);
     bg.addColorStop(0, '#5a6345');
-    bg.addColorStop(0.18, '#668749');
-    bg.addColorStop(0.82, '#5a7a40');
+    bg.addColorStop(0.14, '#67894a');
+    bg.addColorStop(0.86, '#5a7a40');
     bg.addColorStop(1, '#4f5246');
     cx.fillStyle = bg;
     cx.fillRect(x, y, w, h);
 
+    // Строительная сетка 8×10
+    const gy0 = sy(R, G.buildY0);
+    const gh = G.buildRows * G.cell * sc;
+    const cs = R.cell;
+
     // Зона спавна (север)
-    const spawnH = G.buildY0 * sc;
-    cx.fillStyle = 'rgba(130, 38, 30, 0.25)';
-    cx.fillRect(x, y, w, spawnH);
-    // Стрелки направления волны
-    cx.strokeStyle = 'rgba(255, 224, 184, 0.32)';
-    cx.lineWidth = Math.max(1.2, 5 * sc);
-    cx.lineCap = 'round';
-    cx.lineJoin = 'round';
-    for (const fx of [0.25, 0.5, 0.75]) {
-      const ax = x + w * fx;
-      const ay = y + spawnH * 0.55;
-      const ar = Math.max(4, 24 * sc);
-      cx.beginPath();
-      cx.moveTo(ax - ar, ay - ar * 0.45);
-      cx.lineTo(ax, ay + ar * 0.45);
-      cx.lineTo(ax + ar, ay - ar * 0.45);
-      cx.stroke();
+    const topStripH = Math.max(0, gy0 - y);
+    if (topStripH > 0) {
+      cx.fillStyle = R.si === 1 && R.zoomed ? 'rgba(130, 38, 30, 0.42)' : 'rgba(130, 38, 30, 0.28)';
+      cx.fillRect(x, y, w, topStripH);
+      cx.save();
+      cx.font = `700 ${Math.max(9.5, Math.min(12, Math.round(topStripH * 0.48)))}px Rubik,system-ui,sans-serif`;
+      cx.textAlign = 'center';
+      cx.textBaseline = 'middle';
+      if (R.zoomed) {
+        cx.fillStyle = R.si === 1 ? '#ffc9bd' : 'rgba(255, 232, 198, 0.85)';
+        cx.fillText(
+          R.si === 1 ? 'ПОЛЕ СОПЕРНИКА (снимок прошлой волны)' : '↓ ВОЛНА ИДЁТ СВЕРХУ ↓',
+          x + w / 2,
+          y + topStripH / 2
+        );
+      } else {
+        cx.strokeStyle = 'rgba(255, 224, 184, 0.34)';
+        cx.lineWidth = Math.max(1.2, 5 * sc);
+        cx.lineCap = 'round';
+        cx.lineJoin = 'round';
+        for (const fx of [0.25, 0.5, 0.75]) {
+          const ax = x + w * fx;
+          const ay = y + topStripH * 0.55;
+          const ar = Math.max(4, 24 * sc);
+          cx.beginPath();
+          cx.moveTo(ax - ar, ay - ar * 0.45);
+          cx.lineTo(ax, ay + ar * 0.45);
+          cx.lineTo(ax + ar, ay - ar * 0.45);
+          cx.stroke();
+        }
+      }
+      cx.restore();
     }
 
-    // Строительная сетка 8×10
-    const gy0 = y + G.buildY0 * sc;
-    const gh = G.buildRows * G.cell * sc;
-    const cs = G.cell * sc;
+    // Клетки 8×10
     for (let r = 0; r < G.buildRows; r++) {
+      const isFront = r < 3;
       for (let c = 0; c < G.cols; c++) {
         const light = (r + c) % 2 === 0;
+        const isWallCol = c === 0 || c === G.cols - 1;
         if (g.phase === 'morning' && isMine) {
-          cx.fillStyle = light ? 'rgba(235, 246, 188, 0.14)' : 'rgba(40, 62, 24, 0.10)';
+          if (isFront && isWallCol) cx.fillStyle = light ? 'rgba(248, 228, 152, 0.22)' : 'rgba(220, 198, 120, 0.14)';
+          else if (isFront) cx.fillStyle = light ? 'rgba(235, 246, 188, 0.17)' : 'rgba(42, 66, 26, 0.11)';
+          else cx.fillStyle = light ? 'rgba(235, 246, 188, 0.12)' : 'rgba(36, 56, 22, 0.10)';
         } else {
           cx.fillStyle = light ? 'rgba(220, 236, 170, 0.06)' : 'rgba(30, 48, 20, 0.07)';
         }
         cx.fillRect(x + c * cs, gy0 + r * cs, cs, cs);
       }
     }
-    // Тонкая сетка
-    cx.strokeStyle = g.phase === 'morning' && isMine ? 'rgba(244, 232, 192, 0.24)' : 'rgba(20, 32, 12, 0.18)';
-    cx.lineWidth = Math.max(0.5, 1.5 * sc);
+
+    // Линии сетки
+    cx.strokeStyle = g.phase === 'morning' && isMine ? 'rgba(244, 232, 192, 0.28)' : 'rgba(20, 32, 12, 0.18)';
+    cx.lineWidth = Math.max(0.6, R.zoomed ? 1 : 1.5 * sc);
     for (let c = 1; c < G.cols; c++) {
       cx.beginPath(); cx.moveTo(x + c * cs, gy0); cx.lineTo(x + c * cs, gy0 + gh); cx.stroke();
     }
     for (let r = 0; r <= G.buildRows; r++) {
       cx.beginPath(); cx.moveTo(x, gy0 + r * cs); cx.lineTo(x + w, gy0 + r * cs); cx.stroke();
     }
-    // Подсветка передней линии (ряд 0)
-    cx.strokeStyle = 'rgba(244, 197, 83, 0.38)';
-    cx.lineWidth = Math.max(1, 3 * sc);
+
+    // Тонкий вертикальный разделитель по центру (помогает строить симметрию и сплит)
+    if (R.zoomed) {
+      cx.save();
+      cx.strokeStyle = 'rgba(255, 244, 200, 0.34)';
+      cx.lineWidth = 1.4;
+      cx.setLineDash([4, 4]);
+      cx.beginPath(); cx.moveTo(x + 4 * cs, gy0); cx.lineTo(x + 4 * cs, gy0 + gh); cx.stroke();
+      cx.restore();
+    }
+
+    // Золотая черта передней линии (ряд 0)
+    cx.strokeStyle = 'rgba(244, 197, 83, 0.52)';
+    cx.lineWidth = Math.max(1.5, 3 * sc);
     cx.beginPath(); cx.moveTo(x, gy0); cx.lineTo(x + w, gy0); cx.stroke();
 
     // Зона Короля (юг)
     const kingZoneY = gy0 + gh;
-    const kingZoneH = h - (kingZoneY - y);
-    cx.fillStyle = isMine ? 'rgba(36, 76, 122, 0.32)' : 'rgba(130, 36, 32, 0.30)';
-    cx.fillRect(x, kingZoneY, w, kingZoneH);
-    // Линия перехвата Короля
-    const engY = y + G.kingEngageY * sc;
-    cx.save();
-    cx.setLineDash([4, 4]);
-    cx.strokeStyle = 'rgba(244, 210, 120, 0.26)';
-    cx.lineWidth = 1;
-    cx.beginPath(); cx.moveTo(x, engY); cx.lineTo(x + w, engY); cx.stroke();
-    cx.restore();
+    const kingZoneH = Math.max(0, y + h - kingZoneY);
+    if (kingZoneH > 0) {
+      cx.fillStyle = isMine ? 'rgba(36, 76, 122, 0.34)' : 'rgba(130, 36, 32, 0.32)';
+      cx.fillRect(x, kingZoneY, w, kingZoneH);
+      if (R.zoomed) {
+        cx.save();
+        cx.font = `700 ${Math.max(9.5, Math.min(11.5, Math.round(kingZoneH * 0.52)))}px Rubik,system-ui,sans-serif`;
+        cx.textAlign = 'center';
+        cx.textBaseline = 'middle';
+        cx.fillStyle = isMine ? 'rgba(182, 220, 255, 0.85)' : 'rgba(255, 196, 188, 0.85)';
+        cx.fillText('♛ ЗАЩИТА КОРОЛЯ', x + w / 2, kingZoneY + kingZoneH / 2);
+        cx.restore();
+      } else {
+        const engY = sy(R, G.kingEngageY);
+        cx.save();
+        cx.setLineDash([4, 4]);
+        cx.strokeStyle = 'rgba(244, 210, 120, 0.28)';
+        cx.lineWidth = 1;
+        cx.beginPath(); cx.moveTo(x, engY); cx.lineTo(x + w, engY); cx.stroke();
+        cx.restore();
+      }
+    }
 
-    // Каменные стены слева и справа (физические границы коллизий!)
+    // Каменные стены слева и справа (чёткий визуал границ коллизий)
     const drawWall = (wx) => {
       const wg = cx.createLinearGradient(wx, 0, wx + wallW, 0);
       wg.addColorStop(0, '#5a5248');
-      wg.addColorStop(0.5, '#8c8173');
+      wg.addColorStop(0.5, '#918575');
       wg.addColorStop(1, '#474038');
       cx.fillStyle = wg;
       cx.fillRect(wx, y, wallW, h);
-      cx.strokeStyle = 'rgba(30, 24, 18, 0.45)';
+      cx.strokeStyle = 'rgba(28, 22, 16, 0.5)';
       cx.lineWidth = 0.8;
-      for (let sy = y + cs * 0.5; sy < y + h; sy += cs * 0.7) {
-        cx.beginPath(); cx.moveTo(wx, sy); cx.lineTo(wx + wallW, sy); cx.stroke();
+      for (let sy2 = y + cs * 0.5; sy2 < y + h; sy2 += cs * 0.65) {
+        cx.beginPath(); cx.moveTo(wx, sy2); cx.lineTo(wx + wallW, sy2); cx.stroke();
       }
     };
     drawWall(x - wallW);
     drawWall(x + w);
 
-    // Заголовок над линией
-    cx.save();
-    cx.font = `700 ${Math.max(10, Math.min(13, Math.round(R.w * 0.068)))}px Rubik, system-ui, sans-serif`;
-    cx.textAlign = 'center';
-    cx.textBaseline = 'bottom';
-    cx.fillStyle = isMine ? '#8ec8ff' : '#ff9b91';
-    const label = isMine ? 'ВЫ' : (g.sides[1].isBot ? 'БОТ' : 'СОПЕРНИК');
-    cx.fillText(label, x + w / 2, y - 3);
-    cx.restore();
+    // Заголовок над линиями в режиме «Оба» / бой
+    if (!R.zoomed) {
+      cx.save();
+      cx.font = `700 ${Math.max(10, Math.min(13, Math.round(R.w * 0.068)))}px Rubik, system-ui, sans-serif`;
+      cx.textAlign = 'center';
+      cx.textBaseline = 'bottom';
+      cx.fillStyle = isMine ? '#8ec8ff' : '#ff9b91';
+      const label = isMine ? 'ВЫ' : (g.sides[1].isBot ? 'БОТ' : 'СОПЕРНИК');
+      cx.fillText(label, x + w / 2, y - 3);
+      cx.restore();
+    }
 
-    // Подсветка выбранной клетки и радиуса атаки/ауры на фазе подготовки
-    if (g.phase === 'morning' && isMine && sel) {
-      const sx = x + sel.col * cs;
-      const sy = gy0 + sel.row * cs;
-      cx.fillStyle = 'rgba(244, 210, 90, 0.25)';
-      cx.fillRect(sx, sy, cs, cs);
-      cx.strokeStyle = '#ffd85a';
-      cx.lineWidth = 2;
-      cx.strokeRect(sx + 1, sy + 1, cs - 2, cs - 2);
+    // Подсветка выбранной клетки/воина и призрака кисти (клип внутри полосы)
+    if (g.phase === 'morning' && isMine) {
+      cx.save();
+      cx.beginPath();
+      cx.rect(x, y, w, h);
+      cx.clip();
 
-      const u = C.unitAt(g.sides[0], sel.col, sel.row);
-      if (u) {
-        const f = C.FIGHTERS[u.typeId];
-        const cxu = sx + cs / 2;
-        const cyu = sy + cs / 2;
-        // Радиус атаки
-        const rng = (f.stats.range > 200 ? f.stats.range : (f.stats.range <= 128 ? f.radius + 36 : f.radius + 78)) * sc;
-        cx.save();
-        cx.beginPath();
-        cx.arc(cxu, cyu, rng, 0, Math.PI * 2);
-        cx.fillStyle = 'rgba(255, 240, 190, 0.07)';
-        cx.fill();
-        cx.strokeStyle = 'rgba(255, 232, 160, 0.55)';
-        cx.lineWidth = 1.3;
-        cx.setLineDash([4, 4]);
-        cx.stroke();
-        // Радиус ауры для Капитана/Адмирала
-        if (f.id === 'h00P' || f.id === 'h00Z') {
+      const sel = st.sel;
+      if (sel) {
+        const px = x + sel.col * cs;
+        const py = gy0 + sel.row * cs;
+        cx.fillStyle = 'rgba(244, 210, 90, 0.25)';
+        cx.fillRect(px, py, cs, cs);
+        cx.strokeStyle = '#ffd85a';
+        cx.lineWidth = 2.2;
+        cx.strokeRect(px + 1, py + 1, cs - 2, cs - 2);
+        const u = C.unitAt(g.sides[0], sel.col, sel.row);
+        if (u) {
+          const f = C.FIGHTERS[u.typeId];
+          drawRangeAndAura(R, f, px + cs / 2, py + cs / 2, sc, false);
+        }
+      }
+
+      const brushId = st.brushId;
+      const hc = st.hoverCell;
+      if (brushId && hc && !C.unitAt(g.sides[0], hc.col, hc.row)) {
+        const f = C.FIGHTERS[brushId];
+        if (f) {
+          const px = x + hc.col * cs;
+          const py = gy0 + hc.row * cs;
+          const cxu = px + cs / 2;
+          const cyu = py + cs / 2;
+          const canBuy = g.sides[0].gold >= f.cost.gold && C.foodUsed(g.sides[0]) + f.foodCost <= g.sides[0].foodCap;
+          cx.fillStyle = canBuy ? 'rgba(130, 230, 140, 0.22)' : 'rgba(235, 95, 80, 0.22)';
+          cx.fillRect(px, py, cs, cs);
+          cx.strokeStyle = canBuy ? '#90f29a' : '#ff8c7a';
+          cx.lineWidth = 2;
+          cx.strokeRect(px + 1, py + 1, cs - 2, cs - 2);
+          drawRangeAndAura(R, f, cxu, cyu, sc, true);
+          cx.globalAlpha = 0.65;
           cx.beginPath();
-          cx.arc(cxu, cyu, 500 * sc, 0, Math.PI * 2);
-          cx.fillStyle = 'rgba(240, 195, 50, 0.08)';
+          cx.arc(cxu, cyu, Math.max(5, f.radius * sc), 0, Math.PI * 2);
+          cx.fillStyle = unitFillColor(f.id, 0, 'fighter', f.stats.attackType);
           cx.fill();
-          cx.strokeStyle = 'rgba(245, 200, 66, 0.7)';
+          cx.strokeStyle = '#fff6dc';
           cx.lineWidth = 1.5;
-          cx.setLineDash([6, 4]);
           cx.stroke();
         }
-        cx.restore();
       }
+      cx.restore();
     }
   }
 
   function drawUnit(R, u, now) {
     const sc = R.scale;
-    const px = R.x + u.x * sc;
-    const py = R.y + u.y * sc;
-    const pr = Math.max(4.5, u.r * sc);
+    const px = sx(R, u.x);
+    const py = sy(R, u.y);
+    const pr = Math.max(R.zoomed ? 9 : 4.5, u.r * sc * (R.zoomed ? 1.15 : 1));
     const armCol = (C.ARMOR[u.armorType] && C.ARMOR[u.armorType].color) || '#666';
     const atkCol = (C.ATTACK[u.attackType] && C.ATTACK[u.attackType].color) || '#ccc';
     const fill = unitFillColor(u.typeId, u.team, u.kind, u.attackType);
     const isAura = u.typeId === 'h00P' || u.typeId === 'h00Z' || u.typeId === 'h04V';
 
-    // Аура-кольцо под юнитом
-    if (isAura && u.kind !== 'king') {
+    if (isAura && u.kind !== 'king' && !R.zoomed) {
       const auraR = (u.typeId === 'h04V' ? 300 : 500) * sc;
       cx.save();
       cx.beginPath();
@@ -300,18 +406,15 @@ const Render = (function () {
       cx.restore();
     }
 
-    // Контактная тень (у летунов — смещённая вниз, показывая высоту)
     const shOff = u.isFlying ? pr * 0.55 : pr * 0.18;
     cx.fillStyle = u.isFlying ? 'rgba(0, 0, 0, 0.25)' : 'rgba(0, 0, 0, 0.34)';
     cx.beginPath();
     cx.ellipse(px, py + shOff, pr * 0.92, pr * 0.55, 0, 0, Math.PI * 2);
     cx.fill();
 
-    // Положение тела (у летунов лёгкое покачивание вверх-вниз)
     const bob = u.isFlying ? Math.sin(now / 260 + u.id) * Math.max(1, pr * 0.12) : 0;
     const by = py - (u.isFlying ? pr * 0.28 : 0) + bob;
 
-    // Неуязвимость Withdraw (Doomsday Machine)
     if (u.withdrawT > 0) {
       cx.save();
       cx.beginPath();
@@ -324,22 +427,20 @@ const Render = (function () {
       cx.restore();
     }
 
-    // Тело юнита
     cx.beginPath();
     cx.arc(px, by, pr, 0, Math.PI * 2);
     cx.fillStyle = u.hitT > 0 ? '#fff6dc' : fill;
     cx.fill();
-    cx.lineWidth = Math.max(1.2, u.isBoss || u.kind === 'king' ? 2.6 : u.fromMerc ? 2.2 : 1.6);
+    cx.lineWidth = Math.max(1.2, u.isBoss || u.kind === 'king' ? 2.6 : u.fromMerc ? 2.2 : 1.8);
     cx.strokeStyle = u.fromMerc ? '#ffd14a' : (u.isBoss ? '#ff6eff' : armCol);
     cx.stroke();
 
-    // Внутренний значок роли
+    // Значок роли
     cx.save();
     cx.fillStyle = 'rgba(255, 248, 228, 0.92)';
     cx.strokeStyle = '#1f1710';
     cx.lineWidth = Math.max(0.6, pr * 0.08);
     if (u.kind === 'king') {
-      // Корона Короля
       const k = pr * 0.56;
       cx.beginPath();
       cx.moveTo(px - k, by + k * 0.55);
@@ -379,11 +480,10 @@ const Render = (function () {
       cx.lineWidth = Math.max(1, pr * 0.16);
       cx.stroke();
       cx.beginPath();
-      cx.arc(px, by, Math.max(1, pr * 0.14), 0, Math.PI * 2);
+      cx.arc(px, by, Math.max(1.2, pr * 0.15), 0, Math.PI * 2);
       cx.fillStyle = atkCol;
       cx.fill();
     } else {
-      // Щит/пластина для ближнего боя
       const k = pr * 0.45;
       cx.beginPath();
       cx.moveTo(px, by - k * 0.95);
@@ -397,9 +497,28 @@ const Render = (function () {
     }
     cx.restore();
 
+    // Подпись тира в приближенном режиме подготовки (легко различать базу и грейды)
+    if (R.zoomed && u.tier && R.cell >= 34) {
+      cx.save();
+      const label = u.isBase ? `T${u.tier}` : `T${u.tier}★`;
+      cx.font = `700 ${Math.max(8, Math.min(10, Math.round(R.cell * 0.19)))}px Rubik,system-ui,sans-serif`;
+      const tw = cx.measureText(label).width + 6;
+      const lx = px - tw / 2;
+      const ly = by + pr - 5;
+      cx.fillStyle = u.isBase ? 'rgba(24, 20, 14, 0.82)' : 'rgba(130, 86, 12, 0.92)';
+      cx.beginPath();
+      cx.roundRect(lx, ly, tw, 11, 4);
+      cx.fill();
+      cx.fillStyle = '#fff8e2';
+      cx.textAlign = 'center';
+      cx.textBaseline = 'middle';
+      cx.fillText(label, px, ly + 5.7);
+      cx.restore();
+    }
+
     // Полоска ХП (и маны для Зевса / Разрушителя)
     if (u.hp != null && u.maxHp > 0) {
-      const showHp = u.kind === 'king' || u.isBoss || u.hp < u.maxHp || u.team === 0;
+      const showHp = !R.zoomed && (u.kind === 'king' || u.isBoss || u.hp < u.maxHp || u.team === 0);
       if (showHp) {
         const bw = Math.max(10, pr * 2.15);
         const bh = Math.max(2.2, u.kind === 'king' ? 4.5 : u.isBoss ? 3.8 : 2.6);
@@ -426,7 +545,6 @@ const Render = (function () {
 
   function drawArenaContents(R, ar, now) {
     const sc = R.scale;
-    // Сначала наземные, потом летающие (чтобы воздух читался сверху)
     const ground = [];
     const air = [];
     for (const u of ar.units) {
@@ -436,10 +554,9 @@ const Render = (function () {
     for (const u of ground) drawUnit(R, u, now);
     for (const u of air) drawUnit(R, u, now);
 
-    // Снаряды
     for (const p of ar.projs) {
-      const px = R.x + p.x * sc;
-      const py = R.y + p.y * sc;
+      const px = sx(R, p.x);
+      const py = sy(R, p.y);
       const col = (C.ATTACK[p.atkType] && C.ATTACK[p.atkType].color) || '#fff';
       const pr = Math.max(2, (p.atkType === 'siege' ? 14 : 9) * sc);
       cx.beginPath();
@@ -451,7 +568,6 @@ const Render = (function () {
       cx.stroke();
     }
 
-    // Эффекты (удары, молнии, всплеск, криты, золото)
     for (const f of ar.fx) {
       const age = ar.t - f.t;
       if (f.kind === 'slash') {
@@ -460,14 +576,14 @@ const Render = (function () {
         cx.strokeStyle = f.isCrit ? `rgba(255,232,96,${a})` : `rgba(255,250,235,${a * 0.7})`;
         cx.lineWidth = f.isCrit ? 2.4 : 1.3;
         cx.beginPath();
-        cx.moveTo(R.x + f.x0 * sc, R.y + f.y0 * sc);
-        cx.lineTo(R.x + f.x1 * sc, R.y + f.y1 * sc);
+        cx.moveTo(sx(R, f.x0), sy(R, f.y0));
+        cx.lineTo(sx(R, f.x1), sy(R, f.y1));
         cx.stroke();
       } else if (f.kind === 'lightning') {
         const a = Math.max(0, 1 - age / 0.28);
         if (a <= 0) continue;
-        const x0 = R.x + f.x0 * sc, y0 = R.y + f.y0 * sc;
-        const x1 = R.x + f.x1 * sc, y1 = R.y + f.y1 * sc;
+        const x0 = sx(R, f.x0), y0 = sy(R, f.y0);
+        const x1 = sx(R, f.x1), y1 = sy(R, f.y1);
         cx.strokeStyle = `rgba(120, 224, 255, ${a})`;
         cx.lineWidth = 2.4;
         cx.beginPath();
@@ -487,25 +603,24 @@ const Render = (function () {
             : `rgba(255, 130, 60, ${a})`;
         cx.lineWidth = 2;
         cx.beginPath();
-        cx.arc(R.x + f.x * sc, R.y + f.y * sc, rad, 0, Math.PI * 2);
+        cx.arc(sx(R, f.x), sy(R, f.y), rad, 0, Math.PI * 2);
         cx.stroke();
       } else if (f.kind === 'gold' || f.kind === 'crit') {
         const dur = 0.9;
         const a = Math.max(0, 1 - age / dur);
         if (a <= 0) continue;
-        const fy = R.y + f.y * sc - age * 26;
+        const fy = sy(R, f.y) - age * 26;
         cx.save();
         cx.font = f.kind === 'crit' ? '700 10px Rubik,sans-serif' : '700 9px Rubik,sans-serif';
         cx.textAlign = 'center';
         cx.fillStyle = f.kind === 'crit' ? `rgba(255,220,70,${a})` : `rgba(255,235,130,${a})`;
-        cx.fillText(f.kind === 'crit' ? `КРИТ ${f.v}!` : `+${f.v}g`, R.x + f.x * sc, fy);
+        cx.fillText(f.kind === 'crit' ? `КРИТ ${f.v}!` : `+${f.v}g`, sx(R, f.x), fy);
         cx.restore();
       }
     }
   }
 
-  function drawPrepUnits(R, g, side, now) {
-    // Бойцы, стоящие на своих исходных клетках
+  function drawPrepUnits(R, side, now) {
     for (const pu of side.units) {
       const f = C.FIGHTERS[pu.typeId];
       if (!f) continue;
@@ -515,6 +630,8 @@ const Render = (function () {
         team: 0,
         kind: 'fighter',
         typeId: f.id,
+        tier: f.tier,
+        isBase: f.isBase,
         x: pos.x,
         y: pos.y,
         r: f.radius,
@@ -532,28 +649,30 @@ const Render = (function () {
         maxMana: 0,
       }, now);
     }
-    // Король в южной цитадели
-    drawUnit(R, {
-      id: 0,
-      team: 0,
-      kind: 'king',
-      typeId: 'king',
-      x: G.kingX,
-      y: G.kingY,
-      r: G.kingRadius,
-      hp: side.kingHp,
-      maxHp: side.kingMaxHp,
-      armorType: 'hero',
-      attackType: 'hero',
-      isRanged: true,
-      isFlying: false,
-      isBoss: false,
-      fromMerc: false,
-      withdrawT: 0,
-      hitT: 0,
-      mana: 0,
-      maxMana: 0,
-    }, now);
+
+    if (!R.zoomed) {
+      drawUnit(R, {
+        id: 0,
+        team: 0,
+        kind: 'king',
+        typeId: 'king',
+        x: G.kingX,
+        y: G.kingY,
+        r: G.kingRadius,
+        hp: side.kingHp,
+        maxHp: side.kingMaxHp,
+        armorType: 'hero',
+        attackType: 'hero',
+        isRanged: true,
+        isFlying: false,
+        isBoss: false,
+        fromMerc: false,
+        withdrawT: 0,
+        hitT: 0,
+        mana: 0,
+        maxMana: 0,
+      }, now);
+    }
   }
 
   function draw(now) {
@@ -562,7 +681,6 @@ const Render = (function () {
     if (!cv || !cx || !g) return;
     const { W, H } = resize();
 
-    // Тёплый тёмно-лесной фон вокруг арен
     const bg = cx.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, '#1f2b18');
     bg.addColorStop(1, '#141c10');
@@ -571,16 +689,15 @@ const Render = (function () {
 
     const rs = rects(st);
     for (const R of rs) {
-      drawLaneBackground(R, g, R.si, st.sel);
+      drawLaneBackground(R, g, R.si, st);
       const side = g.sides[R.si];
       if (g.phase === 'day' && side.arena) {
         drawArenaContents(R, side.arena, now);
       } else {
-        // Во время подготовки соперник показан по снимку snapMorning
         const viewSide = (g.phase === 'morning' && R.si === 1 && g.snap && g.snap[1])
           ? { units: g.snap[1].units, kingHp: side.kingHp, kingMaxHp: side.kingMaxHp }
           : side;
-        drawPrepUnits(R, g, viewSide, now);
+        drawPrepUnits(R, viewSide, now);
       }
     }
   }
