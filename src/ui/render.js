@@ -45,7 +45,7 @@ const Render = (function () {
     castle_prep: [34, 26, 312, 101],
   };
 
-  let cv = null, cx = null, getState = () => ({ g: null, view: 'mine', sel: null, previewType: null, speed: 1, paused: false });
+  let cv = null, cx = null, getState = () => ({ g: null, view: 'mine', sel: null, previewType: null, brushId: null, hoverCell: null, speed: 1, paused: false });
   const ICONS = {};
   let terrainCache = { key: '', canvas: null, padX: 0, padY: 0 };
 
@@ -146,9 +146,10 @@ const Render = (function () {
   }
 
   // Какие башни попадают под ауру знамён (та же метрика расстояния, что и в Core.Street)
-  function auraBuffSet(side, extraBanner) {
+  function auraBuffSet(sideOrShops, extraBanner) {
+    const shops = Array.isArray(sideOrShops) ? sideOrShops : sideOrShops.shops;
     const banners = [];
-    for (const sh of side.shops) {
+    for (const sh of shops) {
       if (sh.type === 'banner') {
         const st = C.stats(sh.type, sh.up), p = C.cellPos(sh.col, sh.row);
         banners.push({ x: p.x, lat: sh.side * p.d, r: st.aura.r });
@@ -160,7 +161,7 @@ const Render = (function () {
     }
     const set = new Set();
     if (!banners.length) return set;
-    for (const sh of side.shops) {
+    for (const sh of shops) {
       if (sh.type === 'banner') continue;
       const p = C.cellPos(sh.col, sh.row), lat = sh.side * p.d;
       for (const a of banners) {
@@ -864,19 +865,32 @@ const Render = (function () {
       drawTeamRibbon(R, mine ? 'Ваше поле' : 'Соперник', R.ox + s * 2.5, R.oy + s * 0.05, s, ec, outC);
     } else {
       // Утренняя подготовка: без тяжёлой стены, аккуратная синяя лента на верхнем краю луга
-      drawTeamRibbon(R, mine ? 'Ваше поле' : 'Соперник', R.ox + s * 2.5, R.oy + s * 0.03, s, ec, outC);
+      drawTeamRibbon(R, mine ? 'Ваше поле' : 'Соперник (прошлая волна)', R.ox + s * 2.5, R.oy + s * 0.03, s, ec, outC);
     }
 
-    // 4. Выделенная клетка, дальность существующей башни и превью постройки
+    const displayShops = (g.phase === 'morning' && si === 1 && g.snap && g.snap[1]) ? g.snap[1].shops : side.shops;
+
+    // 4. Выделенная клетка, дальность существующей башни и превью постройки/кисти
     const selShop = mine && sel && g.phase === 'morning' ? C.shopAt(side, sel.col, sel.side, sel.row) : null;
     if (mine && sel && g.phase === 'morning') {
       const p = cellXY(R, sel.col, sel.side, sel.row);
       rr(p.x - s * 0.47, p.y - s * 0.47, s * 0.94, s * 0.94, s * 0.11, '#ffffff4d', '#1d2a14', Math.max(2, s * 0.06));
     }
 
+    const hoverEmpty = mine && g.phase === 'morning' && state.brushId && state.hoverCell &&
+      !C.shopAt(side, state.hoverCell.col, state.hoverCell.side, state.hoverCell.row);
+    const ghostCell = hoverEmpty ? state.hoverCell : (mine && sel && g.phase === 'morning' && !selShop && previewType ? sel : null);
+    const ghostType = hoverEmpty ? state.brushId : (ghostCell ? previewType : null);
+
+    if (hoverEmpty) {
+      const p = cellXY(R, state.hoverCell.col, state.hoverCell.side, state.hoverCell.row);
+      const canBuy = side.coins >= B.shops[ghostType].cost;
+      rr(p.x - s * 0.47, p.y - s * 0.47, s * 0.94, s * 0.94, s * 0.11, canBuy ? 'rgba(130, 230, 140, 0.25)' : 'rgba(235, 95, 80, 0.25)', canBuy ? '#90f29a' : '#ff8c7a', Math.max(2, s * 0.055));
+    }
+
     // Определение башен, усиленных знамёнами (включая превью знамени)
-    const previewBanner = mine && sel && g.phase === 'morning' && !selShop && previewType === 'banner' ? sel : null;
-    const buffedIds = auraBuffSet(side, previewBanner);
+    const previewBanner = ghostCell && ghostType === 'banner' ? ghostCell : null;
+    const buffedIds = auraBuffSet(displayShops, previewBanner);
 
     // Превью дальности/ауры для выбранной построенной башни
     if (selShop) {
@@ -889,9 +903,9 @@ const Render = (function () {
     }
 
     // Превью ауры/дальности для будущей башни (до клика подтверждения)
-    if (mine && sel && g.phase === 'morning' && !selShop && previewType) {
-      const p = cellXY(R, sel.col, sel.side, sel.row), pst = C.stats(previewType, false);
-      if (previewType === 'banner') {
+    if (ghostCell && ghostType) {
+      const p = cellXY(R, ghostCell.col, ghostCell.side, ghostCell.row), pst = C.stats(ghostType, false);
+      if (ghostType === 'banner') {
         cx.beginPath(); cx.arc(p.x, p.y, pst.aura.r * s, 0, Math.PI * 2);
         cx.fillStyle = '#f4c55324'; cx.fill();
         cx.setLineDash([s * 0.11, s * 0.09]); cx.strokeStyle = '#f4c553ee'; cx.lineWidth = 2.2; cx.stroke(); cx.setLineDash([]);
@@ -903,7 +917,7 @@ const Render = (function () {
     }
 
     // 5. Тёплое золотистое свечение под башнями, усиленными знамёнами
-    for (const sh of side.shops) {
+    for (const sh of displayShops) {
       if (!buffedIds.has(sh.id)) continue;
       const p = cellXY(R, sh.col, sh.side, sh.row);
       cx.beginPath(); cx.arc(p.x, p.y, s * 0.48, 0, Math.PI * 2);
@@ -994,7 +1008,7 @@ const Render = (function () {
     }
 
     // 6. Отрисовка всех башен
-    for (const sh of side.shops) {
+    for (const sh of displayShops) {
       const aim = live ? aims.get(si + ':' + sh.id) : null;
       const isSelBanner = selShop && selShop.id === sh.id && sh.type === 'banner';
       drawShop(R, sh, live, false, rm, aim, { selected: isSelBanner });
@@ -1005,11 +1019,11 @@ const Render = (function () {
       }
     }
 
-    // Призрак будущей башни на выбранной клетке
-    if (mine && sel && g.phase === 'morning' && !selShop && previewType) {
+    // Призрак будущей башни на наведённой или выбранной клетке
+    if (ghostCell && ghostType) {
       cx.save();
-      cx.globalAlpha = 0.72;
-      drawShop(R, { type: previewType, up: false, col: sel.col, side: sel.side, row: sel.row }, false, false, true, null, { skipAura: true });
+      cx.globalAlpha = 0.68;
+      drawShop(R, { type: ghostType, up: false, col: ghostCell.col, side: ghostCell.side, row: ghostCell.row }, false, false, true, null, { skipAura: true });
       cx.restore();
     }
 
