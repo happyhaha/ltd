@@ -3,39 +3,37 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>Застава · Мастерская</title>
+<title>Зелёная Оборона · Кооп TD</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M5 23L3 10l7 5 6-8 6 8 7-5-2 13z' fill='%23e8b83a' stroke='%238c5a08' stroke-width='2' stroke-linejoin='round'/%3E%3Crect x='6' y='24' width='20' height='4' rx='1.5' fill='%23c49019' stroke='%238c5a08' stroke-width='1.5'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Philosopher:wght@700&family=Rubik:wght@400;500;700&display=swap">
 <style>/*STYLES*/</style>
 </head>
 <body>
 <div id="app">
 <header id="hdr">
   <div class="row top">
-    <span class="day" id="hDay">Волна 1/21</span>
-    <span class="chip timer-pill" id="hTimer">1:00</span>
+    <span class="day" id="hWave">Волна 1</span>
+    <span class="chip timer-pill" id="hTimer">00:00</span>
+    <span class="chip room-chip" id="hRoom" hidden></span>
     <span class="sp"></span>
-    <button class="peek-btn" id="bPeek" aria-pressed="false" title="Посмотреть поле соперника">👁 Враг</button>
     <button class="help mute" id="bMute" aria-label="Звук"></button>
-    <button class="help" id="bHelp" aria-label="Как играть">?</button>
+    <button class="help" id="bMenu" aria-label="Меню">☰</button>
   </div>
   <div class="hud-strip">
-    <div class="kings">
-      <div class="kbar me"><span class="klbl" id="hTrust0">100</span><i id="hBar0" style="width:100%"></i></div>
-      <div class="kbar rv"><span class="klbl" id="hTrust1">100</span><i id="hBar1" style="width:100%"></i></div>
+    <div class="kbar" id="hLimitBar">
+      <i id="hLimitFill" style="width:0%"></i>
+      <span class="klbl" id="hLimitLbl">Крипы: 0 / 80</span>
     </div>
-    <div class="res" id="hRes0"></div>
+    <div class="res">
+      <span class="gold-me" id="hMyGoldWrap" title="Твоё золото"></span>
+      <span class="gold-fr" id="hFrGoldWrap" title="Золото напарника" hidden></span>
+    </div>
   </div>
-  <div class="pbar-thin" id="prepWrap"><i id="prepBar"></i></div>
+  <div class="pbar-thin"><i id="waveBar" style="width:100%"></i></div>
 </header>
 
 <div id="stage">
   <canvas id="cv"></canvas>
-  <div id="waveBanner" role="status" aria-live="polite"></div>
   <div id="toast"></div>
-  <div id="drawerBg" class="drawer-bg"></div>
-  <section id="drawer" class="drawer" aria-hidden="true"></section>
 </div>
 
 <footer id="panel"></footer>
@@ -47,6 +45,7 @@
 <script>/*BALANCE*/</script>
 <script>/*CORE*/</script>
 <script>/*SFX*/</script>
+<script>/*ATLAS*/</script>
 <script>/*RENDER*/</script>
 <script>/*MP*/</script>
 <script>/*APP*/</script>

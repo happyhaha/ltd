@@ -1,8 +1,8 @@
 {
-  "name": "zastava",
-  "version": "0.1.0",
+  "name": "coop-circle-td",
+  "version": "0.2.0",
   "private": true,
-  "description": "Застава — дуэль башен для браузера (lane tower defense)",
+  "description": "Кооп TD на двоих — бесконечная оборона на круге и восьмёрке",
   "scripts": {
     "build": "node scripts/build.cjs",
     "test": "node tests/sim.test.cjs",
