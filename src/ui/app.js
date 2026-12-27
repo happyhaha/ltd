@@ -16,7 +16,6 @@
   let myPlayer = 0; // 0 = host/solo, 1 = guest
   let selCell = null; // { col, row }
   let selTowerId = null;
-  let brushType = 'sniper';
   let sellConfirmId = null;
   let speed = 1;
   let menuMap = 'circle';
@@ -73,6 +72,7 @@
     if (typeof SFX !== 'undefined') SFX.unlock();
     if (g.mode === 'coop' && myPlayer === 1) {
       if (!MP.sendCmd(act)) toast('Нет связи с хостом', true);
+      else if (act.act === 'build') { selCell = null; selTowerId = null; sellConfirmId = null; renderPanel(); }
       return;
     }
     const res = C.applyAction(g, 0, act);
@@ -81,7 +81,7 @@
       else if (res.err === 'need_tier_3') toast('Сначала улучши до 3 уровня', true);
       return;
     }
-    if (act.act === 'build') { selTowerId = res.towerId; selCell = { col: act.col, row: act.row }; sellConfirmId = null; }
+    if (act.act === 'build') { selTowerId = null; selCell = null; sellConfirmId = null; }
     else if (act.act === 'sell') { selTowerId = null; sellConfirmId = null; toast(`Продано: +${res.refund}g`); }
     else if (act.act === 'share') toast(`Передано другу: +${res.amount}g`);
     else if (act.act === 'upgrade') toast(`Башня улучшена до Ур.${res.tier}`);
@@ -218,14 +218,15 @@
       }
       middle = `<div class="sel-bar">${controlsHtml}</div>`;
     } else {
+      const hasEmptySel = !!(selCell && !C.towerAt(g, myPlayer, selCell.col, selCell.row));
       middle = `
         <div class="brush-bar">
           ${B.TOWER_ORDER.map(type => {
             const td = B.TOWERS[type];
             const thumb = Render.towerThumb(type);
-            const cant = pMe.gold < td.cost;
+            const cant = !hasEmptySel || pMe.gold < td.cost;
             return `
-              <button type="button" class="bcard ${cant ? 'cant' : ''}" data-brush="${type}" aria-pressed="${brushType === type}">
+              <button type="button" class="bcard ${cant ? 'cant' : ''}" data-brush="${type}" aria-pressed="false">
                 ${thumb ? `<img src="${thumb}" alt="">` : ''}
                 <span class="bname">${td.short}</span>
                 <span class="bcost">${ICO.coin}${td.cost}</span>
@@ -242,7 +243,7 @@
 
     const actionsRow = `
       <div class="dock-actions">
-        <button type="button" class="dact" id="bResetSel" aria-pressed="${!selTower}">Башни</button>
+        <button type="button" class="dact" id="bResetSel" aria-pressed="${!(selTower || selCell)}">${selTower || selCell ? 'Сброс' : 'Башни'}</button>
         <button type="button" class="dact" id="bNextNow">Волна +</button>
         ${thirdBtn}
       </div>
@@ -252,12 +253,11 @@
 
     el.querySelectorAll('[data-brush]').forEach(btn => {
       btn.addEventListener('click', () => {
-        brushType = btn.dataset.brush;
-        if (selCell && !C.towerAt(g, myPlayer, selCell.col, selCell.row)) {
-          sendAction({ act: 'build', col: selCell.col, row: selCell.row, type: brushType });
-        } else {
-          renderPanel();
+        if (!selCell || C.towerAt(g, myPlayer, selCell.col, selCell.row)) {
+          toast('Сначала выбери клетку на поле');
+          return;
         }
+        sendAction({ act: 'build', col: selCell.col, row: selCell.row, type: btn.dataset.brush });
       });
     });
 
@@ -437,7 +437,13 @@
     if (typeof SFX !== 'undefined') SFX.unlock();
     const rect = $('cv').getBoundingClientRect();
     const cell = Render.screenToCell(e.clientX - rect.left, e.clientY - rect.top, g.mapId, myPlayer);
-    if (!cell) return;
+    if (!cell) {
+      selTowerId = null;
+      selCell = null;
+      sellConfirmId = null;
+      renderPanel();
+      return;
+    }
     const tw = C.towerAt(g, myPlayer, cell.col, cell.row);
     if (tw) {
       selTowerId = tw.id;
@@ -448,7 +454,7 @@
       selTowerId = null;
       selCell = cell;
       sellConfirmId = null;
-      sendAction({ act: 'build', col: cell.col, row: cell.row, type: brushType });
+      renderPanel();
     }
   });
 
