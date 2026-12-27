@@ -1,699 +1,828 @@
-'use strict';
-// Автотесты движка WC3 Legion TD («Застава»). Запуск: npm test
+// Быстрые проверки ядра. Запуск: npm test
 const assert = require('assert');
 const C = require('../src/core.js');
-const rawLtd = require('../src/data/ltd-raw.json');
+let n = 0; const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
 
-let passed = 0;
-function ok(name, fn) {
-  fn();
-  passed++;
-  console.log('ok ' + name);
-}
-
-const mkKing = (hp = 2500) => ({
-  hp, maxHp: hp, regen: 3, dmgMin: 65, dmgMax: 75, cd: 0.7, range: 715, armor: 5, healsLeft: 2, healPct: 0.35,
-});
-
-function playBots(seed, scale, sa, sb, maxWaves = 31) {
-  const g = C.newGame(seed, { scale, race: 'mech' });
-  for (let guard = 0; g.phase !== 'over' && g.wave <= maxWaves && guard < 40; guard++) {
-    C.botMorning(g, 0, sa);
-    C.botMorning(g, 1, sb);
-    C.startDay(g);
-    let ticks = 0;
-    while (g.phase === 'day' && ticks++ < 5000) C.tick(g);
-    assert(ticks < 5000, `волна ${g.wave} (scale ${scale}) не закончилась`);
-    assert(Number.isFinite(g.sides[0].gold) && Number.isFinite(g.sides[0].lumber), 'NaN в ресурсах');
-    assert(Number.isFinite(g.sides[0].kingHp) && Number.isFinite(g.sides[1].kingHp), 'NaN в ХП Короля');
+function playBots(seed, sa, sb) {
+  const g = C.newGame(seed);
+  for (let guard = 0; g.phase !== 'over' && guard < 80; guard++) {
+    C.botMorning(g, 0, sa); C.botMorning(g, 1, sb); C.startDay(g);
+    let t = 0; while (g.phase === 'day' && t++ < 40000) C.tick(g);
+    assert(t < 40000, 'волна не закончилась');
     if (g.phase === 'evening') C.nextMorning(g);
   }
-  return g;
+  assert.strictEqual(g.phase, 'over'); return g;
 }
 
-// ---------------------------------------------------------------- 1. Матрица и броня
-ok('точная матрица урона 6×7 и формула снижения брони WC3 (0.06)', () => {
-  for (const atk of rawLtd.combat.attackTypes) {
-    for (const arm of rawLtd.combat.armorTypes) {
-      assert.strictEqual(
-        C.typeMultiplier(atk, arm),
-        rawLtd.combat.damageMatrix[atk][arm],
-        `mismatch ${atk} vs ${arm}`,
-      );
+ok('точная матрица урона Warcraft III (4×4)', () => {
+  const expected = {
+    pierce: { unarmored: 1.5, medium: 0.75, heavy: 0.9, fort: 0.35 },
+    normal: { unarmored: 1.0, medium: 1.5,  heavy: 1.0, fort: 0.7  },
+    siege:  { unarmored: 1.5, medium: 0.5,  heavy: 1.0, fort: 1.5  },
+    magic:  { unarmored: 1.0, medium: 0.75, heavy: 2.0, fort: 0.35 },
+  };
+  const sampleByArmor = { unarmored: 'goblin', medium: 'berserk', heavy: 'knight', fort: 'golem' };
+  const atks = Object.keys(expected), arms = Object.keys(sampleByArmor);
+  assert.deepStrictEqual(Object.keys(C.ATTACK).sort(), atks.slice().sort());
+  assert.deepStrictEqual(Object.keys(C.ARMOR).sort(), arms.slice().sort());
+  for (const atk of atks) {
+    for (const arm of arms) {
+      const want = expected[atk][arm];
+      assert.strictEqual(C.ATTACK[atk].vs[arm], want, `ATTACK.${atk}.vs.${arm}`);
+      assert.strictEqual(C.vsArmor(atk, sampleByArmor[arm]), want, `vsArmor(${atk}, ${sampleByArmor[arm]})`);
     }
   }
-  assert.strictEqual(C.typeMultiplier('pierce', 'light'), 1.3);
-  assert.strictEqual(C.typeMultiplier('normal', 'medium'), 1.2);
-  assert.strictEqual(C.typeMultiplier('magic', 'heavy'), 1.2);
-  assert.strictEqual(C.typeMultiplier('siege', 'fortified'), 1.25);
-  assert.strictEqual(C.typeMultiplier('magic', 'enchanted'), 1.25);
-  assert.strictEqual(C.typeMultiplier('chaos', 'fortified'), 1.0);
-
-  // Положительная, нулевая и отрицательная броня
-  assert.strictEqual(C.armorReduction(0), 1);
-  assert(Math.abs(C.armorReduction(10) - (1 - 0.6 / 1.6)) < 1e-12);
-  assert(C.armorReduction(3) < 1 && C.armorReduction(3) > 0.8);
-  assert(C.armorReduction(-5) > 1);
-  assert(Math.abs(C.calcDamage(100, 'siege', 0, 'fortified') - 125) < 1e-9);
 });
 
-// ---------------------------------------------------------------- 2. ОБЯЗАТЕЛЬНЫЕ тесты позиционирования
-ok('позиционирование (танк спереди / стрелки сзади): одна и та же армия держит волну или проигрывает', () => {
-  const goodUnits = [
-    { id: 1, typeId: 'h00Q', col: 3, row: 1 }, // Киборг спереди
-    { id: 2, typeId: 'h00O', col: 2, row: 5 }, // Стрелки за спиной
-    { id: 3, typeId: 'h00O', col: 4, row: 5 },
-  ];
-  const badUnits = [
-    { id: 1, typeId: 'h00Q', col: 3, row: 6 }, // Киборг сзади
-    { id: 2, typeId: 'h00O', col: 2, row: 0 }, // Стрелки подставлены под удар
-    { id: 3, typeId: 'h00O', col: 4, row: 0 },
-  ];
-  const good = new C.Arena(goodUnits, 4, [], mkKing(), C.SCALES[1], 101).run();
-  const bad = new C.Arena(badUnits, 4, [], mkKing(), C.SCALES[1], 101).run();
-  assert.strictEqual(good.leaks, 0, 'правильная расстановка должна чисто держать 4-ю волну');
-  assert.strictEqual(good.defendersAlive, 3, 'все бойцы должны выжить за спиной танка');
-  assert(bad.leaks > 0, 'перевёрнутая расстановка должна пропускать врагов');
-  assert.strictEqual(bad.defendersAlive, 0, 'плохая расстановка должна терять всех бойцов');
+ok('урон зависит от брони, знамя усиливает соседей', () => {
+  const W = () => [{ id: 0, type: 'knight', spawn: 0, speed: 0.8, desire: 10, wallet: 3, from: null }];
+  const mage = [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }];
+  const archer = [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }];
+  const m = new C.Street(mage, W(), 0.05).run();
+  const a = new C.Street(archer, W(), 0.05).run();
+  assert.strictEqual(m.sat, 1);
+  assert(m.shops[0].dealt / m.t > a.shops[0].dealt / a.t, 'маг по тяжёлой броне сильнее стрелка');
+  const withBanner = new C.Street(archer.concat([{ type: 'banner', up: false, col: 5, side: 1, row: 1 }]), W(), 0.05);
+  assert(Math.abs(withBanner.shops[0].dmgMul - (1 + C.BAL.shops.banner.base.aura.dmg)) < 1e-9);
+  assert(Math.abs(withBanner.shops[0].speedMul - 1) < 1e-9);
 
-  // Вторая пара на 2-й волне: Капитан + 3 Стрелка
-  const good2 = new C.Arena([
-    { id: 1, typeId: 'h00P', col: 3, row: 1 },
-    { id: 2, typeId: 'h00O', col: 1, row: 5 },
-    { id: 3, typeId: 'h00O', col: 3, row: 5 },
-    { id: 4, typeId: 'h00O', col: 5, row: 5 },
-  ], 2, [], mkKing(), C.SCALES[1], 101).run();
-  const bad2 = new C.Arena([
-    { id: 1, typeId: 'h00P', col: 3, row: 6 },
-    { id: 2, typeId: 'h00O', col: 1, row: 0 },
-    { id: 3, typeId: 'h00O', col: 3, row: 0 },
-    { id: 4, typeId: 'h00O', col: 5, row: 0 },
-  ], 2, [], mkKing(), C.SCALES[1], 101).run();
-  assert.strictEqual(good2.leaks, 0);
-  assert(bad2.leaks > 0);
+  // Ветка b / b2 знамени: ускорение стрельбы увеличивает fireSeq и общий урон, не снижая урон одного выстрела
+  const dummy = () => [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 10000, wallet: 3, from: null }];
+  for (const br of ['b', 'b2']) {
+    const aura = C.BAL.shops.banner.ups[br].aura;
+    const plainS = new C.Street([{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }], dummy(), 0.05);
+    const hasteS = new C.Street([
+      { type: 'crossbow', up: false, col: 4, side: 1, row: 1 },
+      { type: 'banner', up: br, col: 5, side: 1, row: 1 },
+    ], dummy(), 0.05);
+    assert(Math.abs(hasteS.shops[0].speedMul - (1 + aura.speed)) < 1e-9, `banner.${br}: speedMul`);
+    assert(Math.abs(hasteS.shops[0].dmgMul - (1 + aura.dmg)) < 1e-9, `banner.${br}: dmgMul`);
+    plainS.step(); hasteS.step();
+    plainS.active[0].x = hasteS.active[0].x = 4.5;
+    for (let i = 0; i < 60; i++) { plainS.step(); hasteS.step(); }
+    assert(hasteS.shops[0].fireSeq > plainS.shops[0].fireSeq, `banner.${br}: больше выстрелов за 3 с`);
+    assert(hasteS.shops[0].dealt > plainS.shops[0].dealt, `banner.${br}: больше урона за 3 с`);
+    const baseShot = C.BAL.shops.crossbow.base.rate * C.FIRE_CD.crossbow;
+    const hasteShot = plainS.shops[0].st.rate * hasteS.shops[0].dmgMul * C.FIRE_CD.crossbow;
+    assert(hasteS.projs.every(p => Math.abs(p.shotDmg - hasteShot) < 1e-9) || hasteS.shops[0].dealt / hasteS.shops[0].fireSeq >= baseShot * C.vsArmor('pierce', 'knight') * 0.9,
+      `banner.${br}: урон одного выстрела не падает`);
+  }
 });
 
-ok('позиционирование (прижим к стене vs открытый центр): стена реально снижает окружение', () => {
-  const hpOf = ar => ar.units.filter(u => u.team === 0 && u.kind === 'fighter').reduce((s, u) => s + u.hp, 0);
-
-  // 1 Киборг против 3-й волны (скорпионы): у стены сохраняет кратно больше ХП
-  const wall = new C.Arena([{ id: 1, typeId: 'h00Q', col: 0, row: 1 }], 3, [], mkKing(), C.SCALES[1], 101).run();
-  const mid = new C.Arena([{ id: 1, typeId: 'h00Q', col: 3, row: 2 }], 3, [], mkKing(), C.SCALES[1], 101).run();
-  assert.strictEqual(wall.leaks, 0, 'прижатый к стене Киборг должен держать 3-ю волну');
-  assert(hpOf(wall) > hpOf(mid) * 3, `у стены должно остаться сильно больше ХП (${Math.round(hpOf(wall))} vs ${Math.round(hpOf(mid))})`);
-
-  // 1 Ветеран против 2-й волны: у стены сохраняет кратно больше ХП
-  const vw = new C.Arena([{ id: 1, typeId: 'h00T', col: 0, row: 1 }], 2, [], mkKing(), C.SCALES[1], 101).run();
-  const vm = new C.Arena([{ id: 1, typeId: 'h00T', col: 3, row: 2 }], 2, [], mkKing(), C.SCALES[1], 101).run();
-  assert(hpOf(vw) > hpOf(vm) * 4, `у стены у Ветерана должно остаться сильно больше ХП (${Math.round(hpOf(vw))} vs ${Math.round(hpOf(vm))})`);
-
-  // 1 Капитан + 1 Новобранец + 2 Стрелка против 2-й волны: у стены выживают защитники, в центре все гибнут
-  const sw = new C.Arena([
-    { id: 1, typeId: 'h00P', col: 0, row: 1 }, { id: 2, typeId: 'h00M', col: 1, row: 1 },
-    { id: 3, typeId: 'h00O', col: 0, row: 5 }, { id: 4, typeId: 'h00O', col: 1, row: 5 },
-  ], 2, [], mkKing(), C.SCALES[1], 101).run();
-  const sm = new C.Arena([
-    { id: 1, typeId: 'h00P', col: 3, row: 1 }, { id: 2, typeId: 'h00M', col: 4, row: 1 },
-    { id: 3, typeId: 'h00O', col: 2, row: 5 }, { id: 4, typeId: 'h00O', col: 4, row: 5 },
-  ], 2, [], mkKing(), C.SCALES[1], 101).run();
-  assert(sw.defendersAlive > 0 && sm.defendersAlive === 0, 'прижим к стене должен спасти защитников');
+ok('матч бот против бота всегда заканчивается', () => {
+  for (const s of ['balanced', 'aggressive', 'defensive']) playBots(31, s, 'balanced');
 });
 
-// ---------------------------------------------------------------- 3. Физика коллизий, стены и воздух
-ok('честные 2D-коллизии: наземные не слипаются и не выходят за стены, летающие проходят сверху', () => {
-  const ar = new C.Arena([
-    { id: 1, typeId: 'h00Q', col: 0, row: 1 },
-    { id: 2, typeId: 'h00P', col: 1, row: 1 },
-    { id: 3, typeId: 'h00N', col: 1, row: 2 }, // Шторм (воздух)
-  ], 1, [], mkKing(), C.SCALES[3], 42);
+ok('одинаковый сид даёт одинаковый матч', () => {
+  const a = playBots(777, 'balanced', 'aggressive'), b = playBots(777, 'balanced', 'aggressive');
+  assert.deepStrictEqual(a.sides.map(s => s.trust), b.sides.map(s => s.trust));
+});
 
-  for (let step = 0; step < 260 && !ar.finished(); step++) {
-    ar.step();
-    const ground = ar.units.filter(u => u.alive && !u.isFlying);
-    for (const u of ar.units) {
-      if (!u.alive) continue;
-      assert(u.x >= u.r - 1e-3 && u.x <= ar.W - u.r + 1e-3, `выход за X-стену: ${u.name} x=${u.x}`);
-      assert(u.y >= u.r - 1e-3 && u.y <= ar.H - u.r + 1e-3, `выход за Y-стену: ${u.name} y=${u.y}`);
+// Мультиплеер держится на том, что у двух игроков бой считается одинаково,
+// хотя у каждого «Вы» — это сторона 0. Проверяем: два зеркальных мира дают зеркальный результат.
+ok('зеркальная симуляция для мультиплеера', () => {
+  const g1 = C.newGame(5), g2 = C.newGame(5);
+  const pick = s => JSON.parse(JSON.stringify({
+    coins: s.coins, influence: s.influence, conn: s.conn, bonus: s.bonus,
+    trust: s.trust, trustMax: s.trustMax, upg: s.upg, nextId: s.nextId,
+    ordered: s.ordered, earnedTotal: s.earnedTotal,
+    shops: s.shops.map(({ id, type, up, col, side, row, builtDay, invested, spentTodayDay, spentToday }) =>
+      ({ id, type, up, col, side, row, builtDay, invested, spentTodayDay, spentToday })),
+  }));
+  for (let day = 1; day <= C.DAYS && g1.phase !== 'over'; day++) {
+    C.botMorning(g1, 0, 'balanced'); C.botMorning(g1, 1, 'aggressive');
+    Object.assign(g2.sides[0], pick(g1.sides[1])); Object.assign(g2.sides[1], pick(g1.sides[0]));
+    for (const sh of g2.sides[0].shops) {
+      assert(typeof sh.spentTodayDay === 'number' && typeof sh.spentToday === 'number');
     }
-    for (let i = 0; i < ground.length; i++) {
-      for (let j = i + 1; j < ground.length; j++) {
-        const a = ground[i], b = ground[j];
-        const d = Math.hypot(b.x - a.x, b.y - a.y);
-        assert(d >= a.r + b.r - 3.5, `пересечение коллизий: ${a.name} и ${b.name} d=${d.toFixed(2)} < ${a.r + b.r}`);
+    C.startDay(g1); C.startDay(g2);
+    while (g1.phase === 'day') C.tick(g1);
+    while (g2.phase === 'day') C.tick(g2);
+    assert.strictEqual(g1.sides[0].trust, g2.sides[1].trust, 'день ' + day);
+    assert.strictEqual(g1.sides[1].trust, g2.sides[0].trust, 'день ' + day);
+    assert.strictEqual(g1.phase, g2.phase);
+    if (g1.phase === 'evening') { C.nextMorning(g1); C.nextMorning(g2); }
+  }
+});
+
+ok('burn: истечение, сброс DPS, синергия с brittle, учёт burnSource.dealt и wardMul', () => {
+  const flushProjs = s => { for (let i = 0; i < 40 && s.projs.length; i++) s.step(); assert.strictEqual(s.projs.length, 0, 'снаряды должны долететь'); };
+  // 1) Истечение и сброс DPS: сильный поджог (напалм) истекает, затем слабый (огненные снаряды) не наследует DPS
+  const strongCat = [{ type: 'catapult', up: 'a2', col: 1, side: 1, row: 1 }];
+  const weakCat = [{ type: 'catapult', up: 'a', col: 6, side: 1, row: 1 }];
+  const b1 = { id: 0, type: 'knight', spawn: 0, speed: 0.0, desire: 1000, wallet: 5, from: null };
+  const s = new C.Street(strongCat, [b1], 0.05);
+  s.step(); // вылет снаряда напалма
+  const active = s.active[0];
+  assert.strictEqual(s.projs.length, 1);
+  assert.strictEqual(active.burnT, 0, 'горение не должно наложиться до прилёта снаряда');
+  flushProjs(s);
+  assert.strictEqual(active.burnDps, C.BAL.shops.catapult.ups.a2.burn.dps);
+  assert.strictEqual(active.burnSource, s.shops[0]);
+  const dealtBefore = s.shops[0].dealt;
+  // Отводим врага из зоны мортиры и ждём истечения поджога
+  active.x = 9;
+  for (let i = 0; i < 85; i++) s.step();
+  assert.strictEqual(active.burnT, 0);
+  assert.strictEqual(active.burnDps, 0);
+  assert.strictEqual(active.burnSource, null);
+  assert(s.shops[0].dealt > dealtBefore, 'урон горения должен засчитываться burnSource.dealt');
+
+  // Подводим к слабой мортире — должен примениться её меньший DPS
+  const s2 = new C.Street(weakCat, [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  s2.step();
+  const a2 = s2.active[0];
+  a2.x = 0; // вне дальности мортиры, чтобы сильный поджог успел истечь
+  a2.burnT = 0.05; a2.burnDps = 10; a2.burnSource = null;
+  s2.step(); // burnT истекает и сбрасывает burnDps / burnSource
+  assert.strictEqual(a2.burnT, 0);
+  assert.strictEqual(a2.burnDps, 0);
+  assert.strictEqual(a2.burnSource, null);
+  a2.x = 6.5; // теперь слабая мортира стреляет и поджигает заново по прилёту
+  s2.step();
+  assert.strictEqual(s2.projs.length, 1);
+  assert.strictEqual(a2.burnT, 0);
+  flushProjs(s2);
+  assert.strictEqual(a2.burnDps, C.BAL.shops.catapult.ups.a.burn.dps);
+  assert.strictEqual(a2.burnSource, s2.shops[0]);
+
+  // 2) Синергия с brittle: горение бьёт больнее по хрупкой цели
+  const noBrittle = new C.Street([], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  const withBrittle = new C.Street([], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  noBrittle.step(); withBrittle.step();
+  noBrittle.active[0].burnT = 1; noBrittle.active[0].burnDps = 4;
+  withBrittle.active[0].burnT = 1; withBrittle.active[0].burnDps = 4; withBrittle.active[0].brittleNext = 0.5;
+  noBrittle.step(); withBrittle.step();
+  const dNo = 1000 - noBrittle.active[0].left, dYes = 1000 - withBrittle.active[0].left;
+  assert(Math.abs(dYes / dNo - 1.5) < 1e-9, 'brittle должен усиливать урон от горения');
+
+  // 3) Учёт wardMul (от осадного командира) при горении
+  const withWard = new C.Street([], [
+    { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null },
+    { id: 1, type: 'commander', spawn: 0, speed: 0, desire: 1000, wallet: 22, from: null },
+  ], 0.05);
+  withWard.step();
+  withWard.active[0].x = 4.0;
+  withWard.active[1].x = 4.5;
+  withWard.active[0].burnT = 1; withWard.active[0].burnDps = 4;
+  withWard.step();
+  const dWard = 1000 - withWard.active[0].left;
+  assert(Math.abs(dWard / dNo - C.BAL.buyers.commander.ward.dmgMul) < 1e-9, 'wardMul должен снижать урон от горения');
+});
+
+ok('refund: новая башня 100%, старая с апгрейдом сегодня, старая без апгрейда 50%', () => {
+  const g = C.newGame(1);
+  g.sides[0].coins = 500;
+  const b = C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 1 });
+  assert(b.ok);
+  const sh = b.msg;
+  const cost0 = C.BAL.shops.crossbow.cost;
+  assert.strictEqual(C.refund(g, sh), cost0, 'новая башня — 100%');
+
+  // Переходим на следующий день (имитируем начало следующего утра)
+  g.day = 2;
+  assert.strictEqual(C.refund(g, sh), Math.floor(cost0 / 2), 'старая без апгрейда — 50%');
+
+  // Улучшаем старую башню на 2-й день
+  const upCost = C.BAL.shops.crossbow.ups.a.cost;
+  const u = C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' });
+  assert(u.ok);
+  assert.strictEqual(C.refund(g, sh), upCost + Math.floor(cost0 / 2), 'старая + апгрейд сегодня — 100% апгрейда + 50% старого');
+
+  // Улучшаем ещё раз на 2-й день — оба апгрейда сегодня на 100%
+  const up2Cost = C.BAL.shops.crossbow.ups.a2.cost;
+  const u2 = C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' });
+  assert(u2.ok);
+  assert.strictEqual(C.refund(g, sh), upCost + up2Cost + Math.floor(cost0 / 2));
+
+  // На 3-й день всё стало старым
+  g.day = 3;
+  assert.strictEqual(C.refund(g, sh), Math.floor((cost0 + upCost + up2Cost) / 2));
+});
+
+ok('валидации act(): границы, занятая клетка, золото, уровень 3, ветка, фаза', () => {
+  const g = C.newGame(1);
+  // Вне границ
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: -1, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 10, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 0 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 3 }).ok, false);
+  // Успешная постройка
+  const built = C.act(g, 0, { kind: 'build', type: 'crossbow', col: 2, side: 1, row: 1 });
+  assert(built.ok);
+  const sh = built.msg;
+  // Занятая клетка
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'mage', col: 2, side: 1, row: 1 }).ok, false);
+  // Неверная ветка
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'z' }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: null }).ok, false);
+  // Не хватает золота
+  g.sides[0].coins = 10;
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'mage', col: 3, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok, false);
+  // Прокачка до 3 уровня и запрет выше
+  g.sides[0].coins = 500;
+  assert(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok);
+  assert(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok);
+  assert.strictEqual(C.act(g, 0, { kind: 'upgrade', id: sh.id, branch: 'a' }).ok, false);
+  // Неверная фаза
+  g.phase = 'day';
+  assert.strictEqual(C.act(g, 0, { kind: 'build', type: 'crossbow', col: 4, side: 1, row: 1 }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'sell', id: sh.id }).ok, false);
+});
+
+ok('боевые механики: brittle, chain, crit, execute, slow и kb', () => {
+  const flushProjs = s => { for (let i = 0; i < 40 && s.projs.length; i++) s.step(); assert.strictEqual(s.projs.length, 0, 'снаряды должны долететь'); };
+  // brittle увеличивает входящий урон от другой башни (снаряды frost.a2 и mage летят по 0.15 с)
+  const frostAndMage = new C.Street([
+    { type: 'frost', up: 'a2', col: 4, side: 1, row: 1 },
+    { type: 'mage', up: false, col: 4, side: -1, row: 1 },
+  ], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  const mageOnly = new C.Street([
+    { type: 'mage', up: false, col: 4, side: -1, row: 1 },
+  ], [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 5, from: null }], 0.05);
+  frostAndMage.step(); mageOnly.step();
+  frostAndMage.active[0].x = mageOnly.active[0].x = 4.5;
+  frostAndMage.step(); mageOnly.step(); // вылет снарядов
+  assert.strictEqual(frostAndMage.shops[1].dealt, 0);
+  assert.strictEqual(mageOnly.shops[0].dealt, 0);
+  flushProjs(frostAndMage); flushProjs(mageOnly); // frost (shops[0]) прилетает в том же тике раньше mage (shops[1]) и вешает brittle
+  const dBrittle = frostAndMage.shops[1].dealt;
+  const dPlain = mageOnly.shops[0].dealt;
+  assert.strictEqual(frostAndMage.active[0].brittle, C.BAL.shops.frost.ups.a2.brittle);
+  assert(dPlain > 0);
+  assert(Math.abs(dBrittle / dPlain - (1 + C.BAL.shops.frost.ups.a2.brittle)) < 1e-9, 'brittle должен усиливать урон другой башни');
+
+  // chain бьёт ближайших соседей мгновенно в тик выстрела
+  const chain = new C.Street(
+    [{ type: 'mage', up: 'b', col: 4, side: 1, row: 1 }],
+    [
+      { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 1, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 2, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+      { id: 3, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+    ],
+    0.05,
+  );
+  chain.step();
+  chain.active[0].x = 4.5;
+  chain.active[1].x = 4.0;
+  chain.active[2].x = 3.5;
+  chain.active[3].x = 1.0; // далеко
+  chain.step();
+  assert.strictEqual(chain.projs.length, 0, 'цепная молния должна бить мгновенно без снаряда');
+  assert(chain.active[0].left < 100 && chain.active[1].left < 100 && chain.active[2].left < 100, 'цепная молния должна задеть 3 врагов');
+  assert.strictEqual(chain.active[3].left, 100, 'далёкий враг не должен получить урон от цепи');
+
+  // crit у crossbow.b и crossbow.b2 (детерминированно для dt=0.05 и dt=0.1 с учётом FIRE_CD и полёта снаряда)
+  for (const up of ['b', 'b2']) {
+    const cr = C.BAL.shops.crossbow.ups[up].crit;
+    for (const dt of [0.05, 0.1]) {
+      const s = new C.Street(
+        [{ type: 'crossbow', up, col: 4, side: 1, row: 1 }],
+        [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
+        dt,
+      );
+      s.step(); // спавн вне дальности, cd = 0, shotN = 0
+      s.active[0].x = 4.5;
+      const sh = s.shops[0];
+      const fireCd = C.FIRE_CD.crossbow;
+      const normalShot = sh.rate * fireCd * C.vsArmor('pierce', 'knight');
+      const expectedBonus = normalShot * (cr.mult - 1);
+      const cdSteps = Math.round(fireCd / dt);
+      const flightSteps = Math.round(0.10 / dt); // dist=1.0 -> min dur = 0.10
+      const expectedCritStep = 1 + (cr.every - 1) * cdSteps + flightSteps;
+      let critStep = -1, critExtra = 0;
+      const hits = [];
+      for (let i = 1; i <= expectedCritStep + 2; i++) {
+        const prev = sh.dealt;
+        s.step();
+        const delta = sh.dealt - prev;
+        if (delta > 0) hits.push({ step: i, delta });
+        if (sh.critAt !== null && critStep < 0) {
+          critStep = i;
+          critExtra = delta - normalShot;
+        }
+      }
+      assert.strictEqual(hits.length, cr.every, `crossbow.${up} dt=${dt}: должно прилететь ровно ${cr.every} выстрела`);
+      assert(Math.abs(hits[0].delta - normalShot) < 1e-9, `crossbow.${up} dt=${dt}: 1-й выстрел обычный`);
+      assert(Math.abs(hits[1].delta - normalShot) < 1e-9, `crossbow.${up} dt=${dt}: 2-й выстрел обычный`);
+      assert.strictEqual(critStep, expectedCritStep, `crossbow.${up} dt=${dt}: крит должен прилететь на шаге ${expectedCritStep}`);
+      assert.strictEqual(sh.shotN, cr.every);
+      assert(Math.abs(critExtra - expectedBonus) < 1e-9, `crossbow.${up} dt=${dt}: бонус крита должен совпадать с формулой`);
+    }
+  }
+
+  // execute у crossbow.b2: +50% урона при <40% HP (проверяется на тике попадания)
+  const ex = C.BAL.shops.crossbow.ups.b2.execute;
+  const exHigh = new C.Street(
+    [{ type: 'crossbow', up: 'b2', col: 4, side: 1, row: 1 }],
+    [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
+    0.05,
+  );
+  const exLow = new C.Street(
+    [{ type: 'crossbow', up: 'b2', col: 4, side: 1, row: 1 }],
+    [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
+    0.05,
+  );
+  exHigh.step(); exLow.step(); // спавн вне дальности
+  exHigh.active[0].x = exLow.active[0].x = 4.5;
+  exHigh.active[0].left = 500; // 50% HP
+  exLow.active[0].left = 350;  // 35% HP (<40%)
+  exHigh.step(); exLow.step(); // вылет болтов
+  assert.strictEqual(exHigh.shops[0].dealt, 0);
+  assert.strictEqual(exLow.shops[0].dealt, 0);
+  flushProjs(exHigh); flushProjs(exLow);
+  const dHigh = exHigh.shops[0].dealt, dLow = exLow.shops[0].dealt;
+  assert(dHigh > 0);
+  assert(Math.abs(dLow / dHigh - ex.mult) < 1e-9, 'execute должен давать +50% урона при <40% HP');
+
+  // slow у crossbow.a2 (через снаряд) и stone.a2 (мгновенный AoE)
+  for (const [type, up, expectFlight] of [['crossbow', 'a2', true], ['stone', 'a2', false]]) {
+    const wantSlow = C.BAL.shops[type].ups[up].slow;
+    const s = new C.Street(
+      [{ type, up, col: 4, side: 1, row: 1 }],
+      [{ id: 0, type: 'knight', spawn: 0, speed: 1.0, desire: 1000, wallet: 3, from: null }],
+      0.05,
+    );
+    s.step();
+    const b = s.active[0];
+    b.x = 4.5;
+    let prevX = b.x, hitStep = 0;
+    for (let i = 1; i <= 20; i++) {
+      prevX = b.x;
+      s.step();
+      if (b.slow === wantSlow) { hitStep = i; break; }
+    }
+    assert.strictEqual(b.slow, wantSlow, `${type}.${up} должен замедлять цель до ${wantSlow}`);
+    assert(expectFlight ? hitStep > 1 : hitStep === 1, `${type}.${up}: неожиданный тик наложения slow (${hitStep})`);
+    assert(Math.abs((b.x - prevX) - 1.0 * wantSlow * 0.05) < 1e-9, `${type}.${up}: скорость движения должна снизиться в тик попадания`);
+  }
+
+  // kb ограничивается 3 отбрасываниями и не действует на boss и golem
+  const kb = new C.Street(
+    [{ type: 'stone', up: 'b2', col: 4, side: 1, row: 1 }],
+    [
+      { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 10000, wallet: 5, from: null },
+      { id: 1, type: 'golem', spawn: 0, speed: 0, desire: 10000, wallet: 14, from: null },
+      { id: 2, type: 'boss', spawn: 0, speed: 0, desire: 10000, wallet: 40, from: null },
+    ],
+    0.05,
+  );
+  kb.step();
+  for (const b of kb.active) b.x = 4.5;
+  for (let i = 0; i < 300; i++) kb.step();
+  const [kn, go, bo] = kb.active;
+  assert.strictEqual(kn.kbN, 3, 'обычный враг отбрасывается максимум 3 раза');
+  assert.strictEqual(go.kbN || 0, 0, 'голем не отбрасывается');
+  assert.strictEqual(bo.kbN || 0, 0, 'вожак не отбрасывается');
+  assert(kn.x < 4.5, 'позиция латника должна сместиться назад');
+  assert.strictEqual(go.x, 4.5);
+  assert.strictEqual(bo.x, 4.5);
+});
+
+ok('наёмники: все 6 механик (drummer, shielder, priest, smoker, raider, commander)', () => {
+  const mercIds = ['drummer', 'shielder', 'priest', 'smoker', 'raider', 'commander'];
+  for (const id of mercIds) {
+    assert.strictEqual(C.BAL.buyers[id].mercOnly, true, `${id} должен быть mercOnly`);
+    assert(C.INTR[id], `${id} должен быть в B.intrigues`);
+  }
+
+  // 1) drummer: ускоряет соседа (haste = 1.32)
+  {
+    const s = new C.Street([], [
+      { id: 0, type: 'drummer', spawn: 0, speed: 1.0, desire: 100, wallet: 4, from: 0 },
+      { id: 1, type: 'goblin', spawn: 0, speed: 1.0, desire: 100, wallet: 2, from: null },
+      { id: 2, type: 'goblin', spawn: 0, speed: 1.0, desire: 100, wallet: 2, from: null },
+    ], 0.05);
+    s.step();
+    const [drum, near, far] = s.active;
+    drum.x = 4.0; near.x = 4.5; far.x = 8.0;
+    s.step();
+    assert.strictEqual(drum.haste, 1, 'барабанщик не ускоряет сам себя');
+    assert.strictEqual(near.haste, C.BAL.buyers.drummer.haste.mul);
+    assert.strictEqual(near.haste, 1.32);
+    assert.strictEqual(far.haste, 1, 'далёкий враг не получает ускорение');
+    assert(Math.abs((near.x - 4.5) - 1.32 * 0.05) < 1e-9);
+    assert(Math.abs((far.x - 8.0) - 1.0 * 0.05) < 1e-9);
+  }
+
+  // 2) shielder: spawn offset = 0, перехватывает цель у crossbow (pierce), получает dmgMul = 0.65
+  {
+    const buyers = C.dayBuyers(4, ['shielder'], 0);
+    const shBuyer = buyers.find(b => b.type === 'shielder');
+    assert(shBuyer, 'щитоносец должен появиться в волне');
+    assert.strictEqual(shBuyer.spawn, 0, 'щитоносец должен спавниться с offset = 0');
+    assert.strictEqual(buyers[0].type, 'shielder', 'щитоносец должен стоять первым при равном spawn');
+
+    const s = new C.Street(
+      [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }],
+      [
+        { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 2, from: null },
+        { id: 1, type: 'shielder', spawn: 0, speed: 0, desire: 100, wallet: 6.5, from: 0 },
+      ],
+      0.05,
+    );
+    s.step();
+    const [gob, sh] = s.active;
+    gob.x = 5.5; // ближе к выходу
+    sh.x = 3.5;  // позади, но тоже в радиусе стрелка
+    const gobLeftBefore = gob.left, shLeftBefore = sh.left;
+    s.step();
+    assert.strictEqual(s.shops[0].target, sh, 'стрелок должен переключиться на щитоносца');
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].tg, sh, 'снаряд должен лететь в щитоносца');
+    assert.strictEqual(gob.left, gobLeftBefore, 'гоблин не должен получить урон под прикрытием щитоносца');
+    assert.strictEqual(sh.left, shLeftBefore, 'урон не должен наноситься до прилёта снаряда');
+    for (let i = 0; i < 20 && s.projs.length; i++) s.step();
+    assert.strictEqual(s.projs.length, 0);
+    assert.strictEqual(gob.left, gobLeftBefore, 'гоблин не должен получить урон под прикрытием щитоносца');
+    const wantDmg = C.BAL.shops.crossbow.base.rate * C.FIRE_CD.crossbow * C.vsArmor('pierce', 'shielder') * 0.65;
+    assert(Math.abs((shLeftBefore - sh.left) - wantDmg) < 1e-9, 'щитоносец должен получать 0.65× колющего урона');
+  }
+
+  // 3) priest: лечит раненого соседа (heal)
+  {
+    const buyers = C.dayBuyers(5, ['priest'], 0);
+    const prBuyer = buyers.find(b => b.type === 'priest');
+    assert(prBuyer && prBuyer.heal > 0, 'жрец должен получать поле heal от dayBuyers');
+
+    const s = new C.Street([], [
+      { id: 0, type: 'priest', spawn: 0, speed: 0, desire: 100, wallet: 5.5, from: 0, heal: 4.0 },
+      { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+      { id: 2, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+    ], 0.05);
+    s.step();
+    const [, near, far] = s.active;
+    s.active[0].x = 4.0;
+    near.x = 4.5; near.left = 50;
+    far.x = 8.0;  far.left = 50;
+    s.step();
+    assert(Math.abs((near.left - 50) - 4.0 * 0.05) < 1e-9, 'жрец должен лечить раненого соседа');
+    assert.strictEqual(far.left, 50, 'далёкий враг не должен лечиться жрецом');
+  }
+
+  // 4) smoker: выключает самую дорогую стреляющую башню на 3 с при x >= 3.0 или смерти при x >= 1.0, после 3 с башня снова стреляет
+  {
+    // Вариант А: срабатывание на подходе (x >= 3.0)
+    const cheapRef = { id: 1, type: 'crossbow', up: false, col: 4, side: -1, row: 1, invested: 40 };
+    const expRef   = { id: 2, type: 'mage',     up: 'a',   col: 4, side: 1,  row: 1, invested: 95 };
+    const banRef   = { id: 3, type: 'banner',   up: 'a2',  col: 5, side: 1,  row: 1, invested: 155 };
+    const s = new C.Street(
+      [cheapRef, expRef, banRef],
+      [
+        { id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 1000, wallet: 7.5, from: 0 },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    const [cheap, exp, ban] = s.shops;
+    s.step();
+    const [smoker, dummy] = s.active;
+    // Сначала убеждаемся, что при x = 2.5 (< atX = 3.0) дым ещё не срабатывает
+    const sPre = new C.Street(
+      [cheapRef, expRef, banRef],
+      [
+        { id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 1000, wallet: 7.5, from: 0 },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    sPre.step();
+    sPre.active[0].x = 2.5; sPre.active[1].x = 4.5;
+    sPre.step();
+    assert.strictEqual(sPre.active[0].smoked, false, 'дым не должен срабатывать при x < 3.0');
+    assert.strictEqual(sPre.shops[1].smokeT, 0);
+
+    // Теперь чистая проверка с порога atX = 3.0 (до первого выстрела башен)
+    smoker.x = 3.0; dummy.x = 4.5;
+    const expDealt0 = exp.dealt, cheapDealt0 = cheap.dealt;
+    s.step();
+    assert.strictEqual(smoker.smoked, true);
+    assert(Math.abs(exp.smokeT - (3.0 - 0.05)) < 1e-9, 'дым должен выключить самую дорогую стреляющую башню на 3 с');
+    assert.strictEqual(ban.smokeT, 0, 'знамя не стреляет и не должно выключаться дымом');
+    assert.strictEqual(cheap.smokeT, 0, 'дешёвая башня не должна выключаться');
+    assert.strictEqual(exp.fireSeq, 0, 'выключенная башня не должна стрелять');
+    assert.strictEqual(exp.dealt, expDealt0, 'выключенная башня не наносит урон');
+    assert.strictEqual(cheap.fireSeq, 1, 'другие башни продолжают стрелять');
+
+    // Ждём оставшиеся 59 шагов (итого 60 * 0.05 = 3.0 с)
+    for (let i = 0; i < 59; i++) {
+      s.step();
+      assert.strictEqual(exp.fireSeq, 0, `башня должна молчать на шаге ${i + 2}`);
+      assert.strictEqual(exp.dealt, expDealt0, `башня не должна наносить урон на шаге ${i + 2}`);
+    }
+    assert(cheap.dealt > cheapDealt0, 'другие башни продолжают наносить урон');
+    assert.strictEqual(exp.smokeT, 0, 'через 3 с smokeT должен обнулиться');
+    s.step();
+    assert.strictEqual(exp.fireSeq, 1, 'после 3 с башня должна снова выстрелить');
+    for (let i = 0; i < 20 && s.projs.some(p => p.shop === exp); i++) s.step();
+    assert(exp.dealt > expDealt0, 'после 3 с выстрел башни должен нанести урон');
+
+    // Вариант Б: срабатывание при смерти с x >= 1.0 (и отсутствие при x < 1.0)
+    const sDie = new C.Street(
+      [cheapRef, expRef],
+      [{ id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 100, wallet: 7.5, from: 0 }],
+      0.05,
+    );
+    sDie.step();
+    sDie.active[0].x = 1.5;
+    sDie.active[0].left = 0;
+    sDie.step();
+    assert.strictEqual(sDie.active.length, 0);
+    assert.strictEqual(sDie.shops[1].smokeT, 3.0, 'смерть дымовика при x >= 1.0 должна выключать башню на 3 с');
+
+    const sEarly = new C.Street(
+      [cheapRef, expRef],
+      [{ id: 0, type: 'smoker', spawn: 0, speed: 0, desire: 100, wallet: 7.5, from: 0 }],
+      0.05,
+    );
+    sEarly.step();
+    sEarly.active[0].x = 0.5;
+    sEarly.active[0].left = 0;
+    sEarly.step();
+    assert.strictEqual(sEarly.shops[1].smokeT, 0, 'смерть дымовика при x < 1.0 не должна бросать дым');
+  }
+
+  // 5) raider: повышенные drain и penalty (в 3+ раза больнее бьёт Короля, чем wolf/goblin)
+  {
+    const R = C.BAL.buyers.raider, W = C.BAL.buyers.wolf, G = C.BAL.buyers.goblin;
+    assert(R.drain >= 3 * W.drain && R.drain >= 3 * G.drain, 'raider.drain должен быть в 3+ раза выше wolf/goblin');
+    assert(R.penalty >= 3 * W.penalty && R.penalty >= 3 * G.penalty, 'raider.penalty должен быть в 3+ раза выше wolf/goblin');
+
+    const runLeak = type => {
+      const g = C.newGame(1);
+      g.phase = 'day';
+      const s = g.sides[0];
+      s.street = new C.Street([], [{ id: 0, type, spawn: 0, speed: 1, desire: 10, wallet: 1, from: null }], 0.05);
+      s.council = { queue: [{ id: 0, type, desire: 10, wallet: 1 }], serving: null, left: 0, total: 0, final: null, done: false };
+      s.stats = { earned: 0, sat: 0, comp: 1, trustLost: 0, rewards: 0, left: 0, buyers: 1, spawnT: {}, leakT: {} };
+      g.sides[1].street = new C.Street([], [], 0.05);
+      g.sides[1].council = { queue: [], serving: null, left: 0, total: 0, final: null, done: true };
+      g.sides[1].stats = { earned: 0, sat: 0, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 0, spawnT: {}, leakT: {} };
+      const t0 = s.trust;
+      C.tick(g);
+      return t0 - s.trust;
+    };
+    const dRaider = runLeak('raider'), dWolf = runLeak('wolf'), dGoblin = runLeak('goblin');
+    assert(dRaider >= 3 * dWolf && dRaider >= 3 * dGoblin, 'урон Лазутчика по Королю в tick() должен быть в 3+ раза выше');
+  }
+
+  // 6) commander: снижает входящий урон соседям (wardMul = 0.72), в том числе от горения
+  {
+    const mk = withCmd => new C.Street(
+      [{ type: 'mage', up: false, col: 4, side: 1, row: 1 }],
+      withCmd
+        ? [
+            { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null },
+            { id: 1, type: 'commander', spawn: 0, speed: 0, desire: 1000, wallet: 22, from: 0 },
+          ]
+        : [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 1000, wallet: 3, from: null }],
+      0.05,
+    );
+    const plain = mk(false), warded = mk(true);
+    plain.step(); warded.step();
+    plain.active[0].x = 4.5;
+    warded.active[0].x = 4.5;
+    warded.active[1].x = 3.5; // в радиусе ward.r = 2.0
+    const pBefore = 1000 - plain.active[0].left;
+    const wBefore = 1000 - warded.active[0].left;
+    plain.active[0].burnT = 1; plain.active[0].burnDps = 4;
+    warded.active[0].burnT = 1; warded.active[0].burnDps = 4;
+    plain.step(); warded.step();
+    assert.strictEqual(warded.active[0].wardMul, C.BAL.buyers.commander.ward.dmgMul);
+    assert.strictEqual(warded.active[0].wardMul, 0.72);
+    assert.strictEqual(plain.projs.length, 1);
+    assert.strictEqual(warded.projs.length, 1);
+    for (let i = 0; i < 20 && (plain.projs.length || warded.projs.length); i++) {
+      plain.step(); warded.step();
+    }
+    assert.strictEqual(plain.projs.length, 0);
+    assert.strictEqual(warded.projs.length, 0);
+    assert(plain.shops[0].dealt > 0, 'маг должен нанести урон снарядом');
+    assert(Math.abs(warded.shops[0].dealt / plain.shops[0].dealt - 0.72) < 1e-9, 'осадный командир должен снижать урон снаряда до 0.72×');
+    const dPlain = (1000 - plain.active[0].left) - pBefore;
+    const dWarded = (1000 - warded.active[0].left) - wBefore;
+    assert(Math.abs(dWarded / dPlain - 0.72) < 1e-9, 'осадный командир должен снижать весь входящий урон соседу (вкл. горение) до 0.72×');
+  }
+});
+
+ok('21 именованная волна, боссы 10/20/21, без mercOnly, 0 кристаллов, 2 стрелка держат 1-ю волну', () => {
+  assert.strictEqual(C.DAYS, 21);
+  const mercSet = new Set(['drummer', 'shielder', 'priest', 'smoker', 'raider', 'commander']);
+  for (let d = 1; d <= C.DAYS; d++) {
+    const w = C.waveSummary(d);
+    assert(typeof w.name === 'string' && w.name.trim().length > 0, 'волна ' + d + ' должна иметь имя');
+    for (const gr of w.groups) {
+      assert(!mercSet.has(gr.type) && !C.BAL.buyers[gr.type].mercOnly, `mercOnly враг ${gr.type} не должен быть в волне ${d}`);
+    }
+  }
+  for (const d of [10, 20, 21]) {
+    assert.strictEqual(C.waveSummary(d).tag, 'boss', 'волна ' + d + ' должна быть boss');
+  }
+  const w10 = C.waveSummary(10), w20 = C.waveSummary(20);
+  assert.strictEqual(w10.groups.length, 1, 'волна 10 должна быть без свиты');
+  assert.strictEqual(w10.groups[0].type, 'boss');
+  assert.strictEqual(w10.groups[0].count, 1);
+  assert.strictEqual(w20.groups.length, 1, 'волна 20 должна быть без свиты');
+  assert.strictEqual(w20.groups[0].type, 'boss');
+  assert.strictEqual(w20.groups[0].count, 3);
+
+  // 0 кристаллов на старте, после 1-й волны приходят кристаллы и можно нанять drummer
+  const g = C.newGame(1);
+  assert.strictEqual(g.sides[0].influence, 0);
+  assert.strictEqual(g.sides[1].influence, 0);
+  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'drummer' }).ok, false);
+  assert.strictEqual(C.act(g, 0, { kind: 'council', id: 'reception' }).ok, false);
+
+  g.phase = 'day';
+  g.sides[0].stats = { earned: 0, sat: 16, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 16, spawnT: {}, leakT: {} };
+  g.sides[1].stats = { earned: 0, sat: 16, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 16, spawnT: {}, leakT: {} };
+  g.sides[1].conn = 1;
+  C.evening(g);
+  assert.strictEqual(g.sides[0].influence, C.BAL.eco.influencePerDay);
+  assert.strictEqual(g.sides[1].influence, C.BAL.eco.influencePerDay + 1);
+  C.nextMorning(g);
+  assert.strictEqual(g.day, 2);
+  assert.strictEqual(C.act(g, 0, { kind: 'intrigue', id: 'drummer' }).ok, true);
+
+  // Каждый враг даёт не меньше 1 золота (чтобы Math.floor не показывал +0)
+  for (const [k, b] of Object.entries(C.BAL.buyers)) {
+    assert(b.wallet >= 1, `у ${k} награда ${b.wallet} < 1`);
+  }
+
+  // 2 базовых Стрелка чисто держат 1-ю волну (0 прорывов)
+  const st = new C.Street([
+    { type: 'crossbow', up: false, col: 3, side: -1, row: 1 },
+    { type: 'crossbow', up: false, col: 3, side: 1, row: 1 },
+  ], C.dayBuyers(1, [], 1), 0.05).run();
+  assert.strictEqual(st.comp, 0, '2× стрелка должны держать 1-ю волну без прорывов');
+});
+
+ok('бонус за чистую защиту в evening()', () => {
+  const g = C.newGame(42);
+  g.day = 4;
+  g.phase = 'day';
+  g.sides[0].street = null;
+  g.sides[1].street = null;
+  g.sides[0].stats = { earned: 0, sat: 5, comp: 0, trustLost: 0, rewards: 0, left: 0, buyers: 5, spawnT: {}, leakT: {} };
+  g.sides[1].stats = { earned: 0, sat: 4, comp: 1, trustLost: 2, rewards: 0, left: 0, buyers: 5, spawnT: {}, leakT: {} };
+  const c0 = g.sides[0].coins, e0 = g.sides[0].earnedTotal;
+  const c1 = g.sides[1].coins, e1 = g.sides[1].earnedTotal;
+  C.evening(g);
+  const expectedClean = C.BAL.eco.cleanBase + C.BAL.eco.cleanPerDay * 4;
+  const h0 = g.sides[0].history.at(-1), h1 = g.sides[1].history.at(-1);
+  assert.strictEqual(h0.cleanBonus, expectedClean);
+  assert.strictEqual(g.sides[0].coins - c0, h0.income + expectedClean);
+  assert.strictEqual(g.sides[0].earnedTotal - e0, h0.income + expectedClean);
+  assert.strictEqual(h1.cleanBonus, 0);
+  assert.strictEqual(g.sides[1].coins - c1, h1.income);
+  assert.strictEqual(g.sides[1].earnedTotal - e1, h1.income);
+});
+
+ok('урон от снаряда не наносится в полёте и приходит строго в тик попадания', () => {
+  // 1) crossbow: на тике вылета и всех промежуточных тиках полёта урона и hit нет; всё приходит ровно в тик прилёта
+  {
+    const s = new C.Street(
+      [{ type: 'crossbow', up: false, col: 4, side: 1, row: 1 }],
+      [{ id: 0, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null }],
+      0.05,
+    );
+    s.step(); // спавн вне дальности (x = 0)
+    const b = s.active[0];
+    b.x = 2.0; // dist = sqrt(2.5^2 + 1^2) ≈ 2.69, dur ≈ 0.168 с -> 3 промежуточных тика при dt=0.05
+    s.step(); // тик вылета
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].kind, 'bolt');
+    assert.strictEqual(b.left, b.desire);
+    assert.strictEqual(b.hit, false);
+    assert(b.inFlight > 0, 'ожидаемый урон должен резервироваться в inFlight');
+    assert.strictEqual(s.impacts.length, 0);
+
+    let flightTicks = 0;
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) {
+      s.step();
+      if (s.projs.length > 0) {
+        flightTicks++;
+        assert.strictEqual(b.left, b.desire, 'в полёте урон не должен наноситься');
+        assert.strictEqual(b.hit, false, 'в полёте hit должен оставаться false');
+        assert.strictEqual(s.impacts.length, 0);
       }
     }
-  }
-  // Проверяем, что воздух (Шторм) способен делить координаты с наземным бойцом без выталкивания
-  const airTest = new C.Arena([
-    { id: 1, typeId: 'h00Q', col: 3, row: 2 },
-    { id: 2, typeId: 'h00N', col: 3, row: 2 }, // на той же клетке, но в воздухе (прямое создание арены)
-  ], 1, [], mkKing(), C.SCALES[1], 7);
-  airTest.step();
-  const [gU, aU] = airTest.units;
-  assert(Math.hypot(gU.x - aU.x, gU.y - aU.y) < 5, 'воздушный юнит не должен сталкиваться с наземным');
-});
-
-// ---------------------------------------------------------------- 4. Снаряды
-ok('дальнобойные снаряды не наносят урон в полёте и бьют строго в тик попадания', () => {
-  const ar = new C.Arena([{ id: 1, typeId: 'h00O', col: 3, row: 4 }], 1, [], mkKing(), C.SCALES[1], 5);
-  ar.pending = []; // очищаем волну, ставим одного стоячего манекена
-  ar.spawnAttacker({ spawn: 0, kind: 'creep', typeId: 'h002', name: 'Манекен', stats: { hp: 500, armor: 0, armorType: 'unarmored', damageMin: 0, damageMax: 0, attackType: 'normal', attackCooldown: 10, range: 90, moveSpeed: 0, isFlying: false }, radius: 30, bounty: 3, isBoss: false, x: 448, y: 400 });
-  const target = ar.units[ar.units.length - 1];
-  ar.step(); // выстрел Стрелка (расстояние ~500 -> полёт > 3 тиков)
-  assert.strictEqual(ar.projs.length, 1, 'должен вылететь 1 снаряд');
-  assert.strictEqual(target.hp, 500, 'в тик выстрела урона быть не должно');
-
-  let flightTicks = 0;
-  for (let i = 0; i < 20 && ar.projs.length > 0; i++) {
-    ar.step();
-    if (ar.projs.length > 0) {
-      flightTicks++;
-      assert.strictEqual(target.hp, 500, 'во время полёта урон не должен наноситься');
-    }
-  }
-  assert(flightTicks >= 2, `ожидались промежуточные тики полёта, получено ${flightTicks}`);
-  assert(target.hp < 500, 'в тик попадания урон обязан пройти');
-});
-
-// ---------------------------------------------------------------- 5. Способности расы Mech
-ok('способности Mech: аура Капитана/Адмирала, молния Зевса, крит Крогота, Withdraw, всплеск Разрушителя', () => {
-  const dummyStats = { hp: 50000, armor: 0, armorType: 'unarmored', damageMin: 0, damageMax: 0, attackType: 'normal', attackCooldown: 99, range: 90, moveSpeed: 0, isFlying: false };
-
-  // 1) Аура Капитана (+7%) и Адмирала (+12%) не складываются — берётся максимум 1.12
-  const auraAr = new C.Arena([
-    { id: 1, typeId: 'h00P', col: 2, row: 2 },
-    { id: 2, typeId: 'h00Z', col: 3, row: 2 },
-    { id: 3, typeId: 'h00O', col: 4, row: 2 },
-  ], 1, [], mkKing(), C.SCALES[1], 1);
-  auraAr.pending = [];
-  auraAr.step();
-  const inf = auraAr.units.find(u => u.typeId === 'h00O');
-  assert(Math.abs(inf.auraDmgMul - 1.12) < 1e-9, `ожидалось 1.12, получено ${inf.auraDmgMul}`);
-
-  // 2) Молния Зевса (Power Surge: 80 маг. урона на 9-ю атаку)
-  const zeusAr = new C.Arena([{ id: 1, typeId: 'h00X', col: 3, row: 2 }], 1, [], mkKing(), C.SCALES[1], 1);
-  zeusAr.pending = [];
-  zeusAr.spawnAttacker({ spawn: 0, kind: 'creep', typeId: 'dummy', name: 'Манекен', stats: dummyStats, radius: 30, bounty: 1, x: 448, y: 400 });
-  let sawLightning = false;
-  for (let i = 0; i < 80; i++) {
-    zeusAr.step();
-    if (zeusAr.fx.some(f => f.kind === 'lightning')) { sawLightning = true; break; }
-  }
-  assert(sawLightning, 'Зевс должен выпустить молнию Power Surge на 9-й атаке');
-
-  // 3) Крогот (27% шанс на ×4 крит)
-  const krogAr = new C.Arena([{ id: 1, typeId: 'h00W', col: 3, row: 2 }], 1, [], mkKing(), C.SCALES[1], 99);
-  krogAr.pending = [];
-  krogAr.spawnAttacker({ spawn: 0, kind: 'creep', typeId: 'dummy', name: 'Манекен', stats: dummyStats, radius: 30, bounty: 1, x: 448, y: 580 });
-  let sawCrit = false;
-  for (let i = 0; i < 400; i++) {
-    krogAr.step();
-    if (krogAr.fx.some(f => f.kind === 'crit')) { sawCrit = true; break; }
-  }
-  assert(sawCrit, 'Крогот должен выбить критический удар ×4 (Vital Strike)');
-
-  // 4) Машина Судного дня (Withdraw: неуязвимость 2 с при ≤15% ХП)
-  const doomAr = new C.Arena([{ id: 1, typeId: 'h00V', col: 3, row: 2 }], 1, [], mkKing(), C.SCALES[1], 1);
-  doomAr.pending = [];
-  const doom = doomAr.units.find(u => u.typeId === 'h00V');
-  doom.hp = doom.maxHp * 0.14;
-  doomAr.step();
-  assert.strictEqual(doom.withdrawUsed, true, 'Withdraw должен сработать при ≤15% ХП');
-  assert(doom.withdrawT > 1.8, 'Withdraw должен дать ~2 с неуязвимости');
-  const hpBefore = doom.hp;
-  const dmgDealt = doomAr.applyHit(null, doom, 1000, 'chaos', false, null);
-  assert.strictEqual(dmgDealt, 0, 'во время Withdraw урон должен блокироваться');
-  assert.strictEqual(doom.hp, hpBefore);
-
-  // 5) Разрушитель (Destroyer: всплеск по площади на 4-й выстрел)
-  const destAr = new C.Arena([{ id: 1, typeId: 'h11Y', col: 3, row: 2 }], 1, [], mkKing(), C.SCALES[1], 1);
-  destAr.pending = [];
-  destAr.spawnAttacker({ spawn: 0, kind: 'creep', typeId: 'd1', name: 'Д1', stats: dummyStats, radius: 28, bounty: 1, x: 448, y: 560 });
-  destAr.spawnAttacker({ spawn: 0, kind: 'creep', typeId: 'd2', name: 'Д2', stats: dummyStats, radius: 28, bounty: 1, x: 508, y: 560 });
-  let sawSplash = false;
-  for (let i = 0; i < 80; i++) {
-    destAr.step();
-    if (destAr.fx.some(f => f.kind === 'splash')) { sawSplash = true; break; }
-  }
-  assert(sawSplash, 'Разрушитель должен дать всплеск на 4-м выстреле');
-});
-
-// ---------------------------------------------------------------- 6. Наёмники
-ok('способности наёмников: ауры Командира/Отшельника/Кракена, ×2 Катапульты по Королю, замедление, пламя Инфернала', () => {
-  const ar = new C.Arena([{ id: 1, typeId: 'h00Q', col: 3, row: 2 }], 1, ['h04V', 'h04T', 'h051', 'h05A'], mkKing(), C.SCALES[1], 1);
-  ar.pending = [];
-  // Спавним наёмников вручную рядом друг с другом и Киборгом
-  const cyb = ar.units.find(u => u.typeId === 'h00Q');
-  const mCmd = C.MERC_BY_ID.h04V;
-  const mHer = C.MERC_BY_ID.h04T;
-  const mInf = C.MERC_BY_ID.h05A;
-  const mCha = C.MERC_BY_ID.h04Y;
-  const mTro = C.MERC_BY_ID.h051;
-  ar.spawnAttacker({ spawn: 0, kind: 'merc', typeId: mCmd.id, name: mCmd.nameRu, stats: mCmd.stats, radius: mCmd.radius, bounty: 6, fromMerc: true, x: cyb.x, y: cyb.y - 120 });
-  ar.spawnAttacker({ spawn: 0, kind: 'merc', typeId: mHer.id, name: mHer.nameRu, stats: mHer.stats, radius: mHer.radius, bounty: 5, fromMerc: true, x: cyb.x + 80, y: cyb.y - 120 });
-  ar.spawnAttacker({ spawn: 0, kind: 'merc', typeId: mInf.id, name: mInf.nameRu, stats: mInf.stats, radius: mInf.radius, bounty: 50, fromMerc: true, x: cyb.x - 80, y: cyb.y });
-  const her = ar.units.find(u => u.typeId === 'h04T');
-  her.hp = 100;
-  const cybHp0 = cyb.hp;
-  ar.step();
-  assert(Math.abs(her.auraDmgMul - 1.08) < 1e-9, 'Командир должен давать +8% к урону союзникам');
-  assert(her.hp > 100, 'Отшельник должен лечить союзников (реген)');
-  assert(cyb.hp < cybHp0, 'Инфернал должен жечь соседних защитников');
-
-  // Замедление от Ледяного тролля
-  ar.applyHit(null, cyb, 10, mTro.stats.attackType, false, { frostSlow: true });
-  assert.strictEqual(cyb.slowMul, 0.75, 'Ледяной тролль должен замедлять цель до 0.75×');
-
-  // Двойной урон Катапульты по Королю
-  const kingOnly = new C.Arena([], 1, [], mkKing(5000), C.SCALES[1], 1);
-  kingOnly.pending = [];
-  kingOnly.spawnAttacker({ spawn: 0, kind: 'merc', typeId: mCha.id, name: mCha.nameRu, stats: mCha.stats, radius: mCha.radius, bounty: 10, fromMerc: true, x: 512, y: 1500 });
-  const kHp0 = kingOnly.king.hp;
-  for (let i = 0; i < 40 && kingOnly.king.hp === kHp0; i++) kingOnly.step();
-  const hitDmg = kHp0 - kingOnly.king.hp;
-  assert(hitDmg >= C.calcDamage(mCha.stats.damageMin * 2, 'siege', 5, 'hero') - 5, `Катапульта должна бить ×2 по Королю (dmg=${hitDmg})`);
-});
-
-// ---------------------------------------------------------------- 7. Валидации act(), экономика и грейды
-ok('валидации act(), ветвление улучшений (Стрелок → Пиро → Разрушитель), еда, фермы, возврат, наёмники и Король', () => {
-  const g = C.newGame(42, { scale: 1, race: 'mech' });
-  const s = g.sides[0];
-  assert.strictEqual(g.scale, 1);
-  assert.strictEqual(s.gold, 200);
-  assert.strictEqual(s.lumber, 20);
-  assert.strictEqual(s.foodCap, 10);
-
-  // Границы сетки
-  assert.strictEqual(C.act(g, 0, { kind: 'build', typeId: 'h00M', col: -1, row: 0 }).ok, false);
-  assert.strictEqual(C.act(g, 0, { kind: 'build', typeId: 'h00M', col: 8, row: 0 }).ok, false);
-  assert.strictEqual(C.act(g, 0, { kind: 'build', typeId: 'h00M', col: 0, row: 10 }).ok, false);
-
-  // Постройка, занятая клетка, возврат 100% в ту же волну и 50% на следующую
-  const b1 = C.act(g, 0, { kind: 'build', typeId: 'h00O', col: 2, row: 4 });
-  assert(b1.ok);
-  assert.strictEqual(C.act(g, 0, { kind: 'build', typeId: 'h00M', col: 2, row: 4 }).ok, false);
-  assert.strictEqual(C.refund(g, b1.msg), 60, 'в ту же волну 100% возврата');
-  g.wave = 2;
-  assert.strictEqual(C.refund(g, b1.msg), 30, 'на следующую волну 50% возврата');
-
-  // Ветвление улучшений: Infantry -> Pyro -> Destroyer
-  s.gold = 1000;
-  s.lumber = 200;
-  const up1 = C.act(g, 0, { kind: 'upgrade', id: b1.msg.id, targetId: 'h00Y' });
-  assert(up1.ok, 'Infantry -> Pyro');
-  const up2 = C.act(g, 0, { kind: 'upgrade', id: b1.msg.id, targetId: 'h11Y' });
-  assert(up2.ok, 'Pyro -> Destroyer');
-  assert.strictEqual(C.foodUsed(s), 1);
-
-  // Лимит еды и ферма
-  s.foodCap = 1;
-  assert.strictEqual(C.act(g, 0, { kind: 'build', typeId: 'h00M', col: 0, row: 1 }).ok, false, 'без еды строить нельзя');
-  assert(C.act(g, 0, { kind: 'farm' }).ok, 'ферма должна расширить еду');
-  assert.strictEqual(s.foodCap, 9);
-  assert(C.act(g, 0, { kind: 'build', typeId: 'h00M', col: 0, row: 1 }).ok);
-
-  // Рабочий и грейд добычи дерева
-  assert(C.act(g, 0, { kind: 'wisp' }).ok);
-  assert.strictEqual(s.wisps, 2);
-  assert(C.act(g, 0, { kind: 'lumberUp' }).ok);
-  assert.strictEqual(s.lumberLv, 1);
-
-  // Наёмник (закрытый на 2-й волне Демон недоступен; Ополченец доступен и даёт +доход)
-  assert.strictEqual(C.act(g, 0, { kind: 'merc', id: 'h0BR' }).ok, false, 'Демон закрыт до 15-й волны');
-  assert(C.act(g, 0, { kind: 'merc', id: 'h04O' }).ok);
-  assert.strictEqual(s.income, 1);
-
-  // Улучшение и лечение Короля
-  assert(C.act(g, 0, { kind: 'kingUp', stat: 'hp' }).ok);
-  assert.strictEqual(s.income, 3);
-  s.kingHp = 500;
-  assert(C.act(g, 0, { kind: 'kingHeal' }).ok);
-  assert(s.kingHp > 500 && s.healsLeft === 1);
-});
-
-// ---------------------------------------------------------------- 8. Восстановление бойцов и автолечение Короля
-ok('восстановление бойцов после гибели и автолечение Короля при ≤25% ХП', () => {
-  const g = C.newGame(10, { scale: 1, race: 'mech' });
-  C.act(g, 0, { kind: 'build', typeId: 'h00M', col: 3, row: 1 }); // 1 слабый новобранец — точно умрёт
-  g.sides[0].kingHp = g.sides[0].kingMaxHp * 0.2; // 20% ХП -> должно сработать автолечение
-  C.startDay(g);
-  assert.strictEqual(g.sides[0].arena.healsUsed, 0);
-  C.tick(g);
-  assert.strictEqual(g.sides[0].arena.healsUsed, 1, 'автолечение Короля должно сработать при ≤25% ХП');
-  assert.strictEqual(g.sides[0].healsLeft, 1);
-  assert(g.sides[0].kingHp > g.sides[0].kingMaxHp * 0.45);
-
-  while (g.phase === 'day') C.tick(g);
-  if (g.phase === 'evening') {
-    C.nextMorning(g);
-    assert.strictEqual(g.sides[0].units.length, 1, 'погибший воин должен восстановиться после волны');
-    assert.strictEqual(g.sides[0].units[0].col, 3);
-    assert.strictEqual(g.sides[0].units[0].row, 1);
-  }
-});
-
-// ---------------------------------------------------------------- 9. Детерминизм и зеркальность P2P
-ok('детерминизм и зеркальная симуляция для P2P-мультиплеера (1× и ×3)', () => {
-  for (const scale of [1, 3]) {
-    const g1 = C.newGame(777, { scale, race: 'mech' });
-    const g2 = C.newGame(777, { scale, race: 'mech' });
-    const cloneSide = s => JSON.parse(JSON.stringify({
-      raceId: s.raceId, palette: s.palette, gold: s.gold, lumber: s.lumber, income: s.income,
-      foodCap: s.foodCap, wisps: s.wisps, lumberLv: s.lumberLv, farmLv: s.farmLv,
-      kingHp: s.kingHp, kingMaxHp: s.kingMaxHp, kingUpg: s.kingUpg, healsLeft: s.healsLeft,
-      earnedTotal: s.earnedTotal, sentTotal: s.sentTotal, nextId: s.nextId, ordered: s.ordered, units: s.units,
-    }));
-
-    for (let wave = 1; wave <= 6 && g1.phase !== 'over'; wave++) {
-      C.botMorning(g1, 0, 'balanced');
-      C.botMorning(g1, 1, 'aggressive');
-      Object.assign(g2.sides[0], cloneSide(g1.sides[1]));
-      Object.assign(g2.sides[1], cloneSide(g1.sides[0]));
-      C.startDay(g1);
-      C.startDay(g2);
-      while (g1.phase === 'day') C.tick(g1);
-      while (g2.phase === 'day') C.tick(g2);
-      assert.strictEqual(g1.sides[0].kingHp, g2.sides[1].kingHp, `scale=${scale} W${wave} kingHp mirror 0<->1`);
-      assert.strictEqual(g1.sides[1].kingHp, g2.sides[0].kingHp, `scale=${scale} W${wave} kingHp mirror 1<->0`);
-      assert.strictEqual(g1.sides[0].gold, g2.sides[1].gold, `scale=${scale} W${wave} gold mirror`);
-      assert.strictEqual(g1.sides[0].lumber, g2.sides[1].lumber, `scale=${scale} W${wave} lumber mirror`);
-      assert.strictEqual(g1.phase, g2.phase);
-      if (g1.phase === 'evening') { C.nextMorning(g1); C.nextMorning(g2); }
-    }
-  }
-});
-
-// ---------------------------------------------------------------- 10. Полные матчи бот-против-бота (1× и ×3)
-ok('полные матчи бот-против-бота корректно идут в режимах 1× и ×3', () => {
-  const m1 = playBots(31, 1, 'balanced', 'aggressive', 31);
-  assert(m1.wave >= 1 && m1.wave <= 31);
-  const m3 = playBots(99, 3, 'defensive', 'balanced', 31);
-  assert(m3.wave >= 1 && m3.wave <= 31);
-  // Проверяем, что в 1× и ×3 действительно разное число врагов на 1-й волне
-  assert.strictEqual(C.waveSummary(1, 1).count, 12);
-  assert.strictEqual(C.waveSummary(1, 3).count, 36);
-  assert.strictEqual(C.waveSummary(10, 1).count, 1);
-  assert.strictEqual(C.waveSummary(10, 3).count, 3);
-});
-
-// ---------------------------------------------------------------- 12. Режим Prophet и перебросы
-ok('режим Prophet: раздача T1–T6 без мин, переброс 6 новых бойцов, лимит и сохранение армии', () => {
-  const g = C.newGame(2026, { scale: 1, race: 'prophet' });
-  const s0 = g.sides[0];
-  const s1 = g.sides[1];
-  assert.strictEqual(s0.raceId, 'prophet');
-  assert.strictEqual(s0.rerollsLeft, C.PROPHET_CFG.rerollsMax);
-  assert.strictEqual(s0.palette.length, 6);
-  assert.strictEqual(s1.palette.length, 6);
-  assert.notDeepStrictEqual(s0.palette, s1.palette, 'у двух игроков разные стартовые наборы');
-
-  for (let t = 1; t <= 6; t++) {
-    const id = s0.palette[t - 1];
-    assert(C.PROPHET.pools['tier' + t].includes(id), `неверный боец ${id} в слоте T${t}`);
-    assert.notStrictEqual(id, 'h0A8', 'малая мина гоблина не должна выпадать в Prophet');
-    assert.strictEqual(C.FIGHTERS[id].isBase, true);
+    assert(flightTicks >= 2, `ожидались промежуточные тики полёта, получено: ${flightTicks}`);
+    assert.strictEqual(s.projs.length, 0);
+    assert(b.left < b.desire, 'в тик прилёта урон должен быть нанесён');
+    assert.strictEqual(b.hit, true, 'в тик прилёта hit должен стать true');
+    assert.strictEqual(s.impacts.length, 1);
+    assert.strictEqual(s.impacts[0].kind, 'bolt');
+    assert.strictEqual(b.inFlight, 0, 'после прилёта inFlight должен обнулиться');
   }
 
-  // Построим первого бойца из стартовой палитры
-  const builtId = s0.palette[0];
-  s0.gold = 500;
-  const br = C.act(g, 0, { kind: 'build', typeId: builtId, col: 0, row: 1 });
-  assert(br.ok, 'постройка базового бойца должна работать: ' + br.msg);
-  const placed = s0.units[0];
-
-  // Переброс 1: меняет все 6 слотов и сохраняет поставленного бойца
-  const prevPal = s0.palette.slice();
-  const r1 = C.act(g, 0, { kind: 'reroll' });
-  assert(r1.ok, 'первый переброс должен сработать');
-  assert.strictEqual(s0.rerollsLeft, C.PROPHET_CFG.rerollsMax - 1);
-  for (let t = 0; t < 6; t++) {
-    assert.notStrictEqual(s0.palette[t], prevPal[t], `слот T${t + 1} должен смениться после переброса`);
-  }
-  assert.strictEqual(s0.units.length, 1, 'поставленный боец остаётся на поле');
-  const upTarget = C.FIGHTERS[placed.typeId].upgradesTo[0];
-  if (upTarget) {
-    const ur = C.act(g, 0, { kind: 'upgrade', id: placed.id, targetId: upTarget });
-    assert(ur.ok, 'улучшение старого бойца после переброса должно работать: ' + ur.msg);
-  }
-
-  // Переброс 2 и отказ на 3-й попытке
-  assert(C.act(g, 0, { kind: 'reroll' }).ok);
-  assert.strictEqual(s0.rerollsLeft, 0);
-  assert.strictEqual(C.act(g, 0, { kind: 'reroll' }).ok, false, 'третий переброс должен быть запрещён');
-
-  // На обычной расе переброс запрещён
-  const gm = C.newGame(42, { scale: 1, race: 'mech' });
-  assert.strictEqual(C.act(gm, 0, { kind: 'reroll' }).ok, false, 'переброс недоступен вне Prophet');
-});
-
-// ---------------------------------------------------------------- 13. Способности остальных 13 рас
-ok('способности 13 рас: Ghost T3, мины, мульти-отскок, призывы, лечение, щит маны, стан, броня, уклон, вампиризм, мультивыстрел', () => {
-  // Ghost T3 (нулевая автоатака, урон только способностью)
-  for (const gid of ['h05R', 'h05U', 'h998']) {
-    const ar = new C.Arena([{ id: 1, typeId: gid, col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 77).run();
-    const u = ar.units.find(x => x.typeId === gid);
-    assert(u && u.dealt > 0 && ar.kills > 0, `${gid} должен наносить урон и убивать врагов способностью`);
-  }
-
-  // Goblin mines (Kaboom!)
-  for (const mid of ['h0A8', 'h0AU']) {
-    const ar = new C.Arena([{ id: 1, typeId: mid, col: 3, row: 0 }], 1, [], mkKing(), C.SCALES[1], 77);
-    const mine = ar.units.find(x => x.typeId === mid);
-    assert(mine && mine.immovable, `${mid} должен быть неподвижной миной`);
-    let sawSplash = false;
-    for (let i = 0; i < 400 && !ar.finished(); i++) {
-      ar.step();
-      if (ar.fx.some(f => f.kind === 'splash')) sawSplash = true;
-    }
-    assert(mine.dealt > 0 && sawSplash, `${mid} должен взорваться и нанести урон`);
-  }
-
-  // Multi-bounce (Royal Griffin h0A0, maxTargets=4)
+  // 2) catapult (a2, burnAll + splash): в полёте нет урона/сплеша/горения; при прилёте всё в один тик
   {
-    const ar = new C.Arena([{ id: 1, typeId: 'h0A0', col: 3, row: 2 }], 1, [], mkKing(), C.SCALES[1], 11);
-    let chains = 0;
-    for (let i = 0; i < 120 && !ar.finished(); i++) {
-      ar.step();
-      chains += ar.fx.filter(f => f.kind === 'chain').length;
+    const s = new C.Street(
+      [{ type: 'catapult', up: 'a2', col: 4, side: 1, row: 1 }],
+      [
+        { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    s.step();
+    const [target, neighbor] = s.active;
+    target.x = 4.5;
+    neighbor.x = 3.8; // в радиусе сплеша a2 (1.15)
+    s.step(); // тик вылета
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].kind, 'rock');
+    assert.strictEqual(target.left, target.desire);
+    assert.strictEqual(neighbor.left, neighbor.desire);
+    assert.strictEqual(target.burnT, 0);
+    assert.strictEqual(neighbor.burnT, 0);
+    assert.strictEqual(s.impacts.length, 0);
+
+    let flightTicks = 0;
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) {
+      s.step();
+      if (s.projs.length > 0) {
+        flightTicks++;
+        assert.strictEqual(target.left, target.desire, 'в полёте основная цель не получает урон');
+        assert.strictEqual(neighbor.left, neighbor.desire, 'в полёте сосед не получает сплеш');
+        assert.strictEqual(target.burnT, 0, 'в полёте основная цель не горит');
+        assert.strictEqual(neighbor.burnT, 0, 'в полёте сосед не горит');
+        assert.strictEqual(s.impacts.length, 0);
+      }
     }
-    assert(chains > 0, 'Royal Griffin должен давать цепочку отскоков (chain FX)');
+    assert(flightTicks >= 3, `ожидались промежуточные тики полёта камня, получено: ${flightTicks}`);
+    assert.strictEqual(s.projs.length, 0);
+    assert(target.left < target.desire, 'в тик прилёта основная цель получает урон');
+    assert(neighbor.left < neighbor.desire, 'в тик прилёта сосед получает сплеш');
+    assert(target.burnT > 0, 'в тик прилёта основная цель поджигается');
+    assert(neighbor.burnT > 0, 'в тик прилёта сосед поджигается (burnAll)');
+    assert.strictEqual(s.impacts.length, 1);
+    assert.strictEqual(s.impacts[0].kind, 'rock');
+    assert.strictEqual(target.inFlight, 0);
   }
 
-  // Summoners & Mirage (h01V, h0BX, h0CQ, h08S)
-  for (const sid of ['h01V', 'h0BX', 'h0CQ', 'h08S']) {
-    const ar = new C.Arena([{ id: 1, typeId: sid, col: 3, row: 2 }], 2, [], mkKing(), C.SCALES[1], 55);
-    let sawSummon = false;
-    for (let i = 0; i < 160 && !ar.finished(); i++) {
-      ar.step();
-      if (ar.units.some(u => u.kind === 'summon')) { sawSummon = true; break; }
-    }
-    assert(sawSummon, `${sid} должен призывать боевого союзника`);
-  }
-
-  // Healers (Priest h09R, Yggdrasil h01M, Medicine Man h06O)
-  for (const hid of ['h09R', 'h01M', 'h06O']) {
-    const ar = new C.Arena([
-      { id: 1, typeId: 'h00Q', col: 3, row: 0 },
-      { id: 2, typeId: hid, col: 3, row: 3 },
-    ], 1, [], mkKing(), C.SCALES[1], 33);
-    const tank = ar.units.find(u => u.typeId === 'h00Q');
-    tank.hp = tank.maxHp * 0.4;
-    let sawHeal = false;
-    for (let i = 0; i < 120; i++) {
-      ar.step();
-      if (ar.fx.some(f => f.kind === 'heal')) { sawHeal = true; break; }
-    }
-    assert(sawHeal, `${hid} должен лечить раненого союзника`);
-  }
-
-  // Mana Shield (Seer of Darkness h04A, Meridian h060)
-  for (const msid of ['h04A', 'h060']) {
-    const ar = new C.Arena([{ id: 1, typeId: msid, col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 19);
-    const u = ar.units.find(x => x.typeId === msid);
-    const startMana = u.mana;
-    assert(startMana > 0, `${msid} должен стартовать с полной маной`);
-    const hpBefore = u.hp;
-    ar.applyHit(null, u, 100, 'chaos', false, null);
-    assert(u.mana < startMana, `${msid} должен тратить ману на щит`);
-    assert(hpBefore - u.hp < 25, `${msid} щит маны должен гасить основную часть урона`);
-  }
-
-  // Stun / Bash (Ogre Pulverizer h013, Thrall h0CC)
+  // 3) защита от оверкилла inFlight: 2 стрелка с 1 умирающим гоблином и 1 живым позади делят цели
   {
-    const ar = new C.Arena([{ id: 1, typeId: 'h0CC', col: 3, row: 1 }], 2, [], mkKing(), C.SCALES[1], 91);
-    let sawStun = false;
-    for (let i = 0; i < 120 && !ar.finished(); i++) {
-      ar.step();
-      if (ar.units.some(u => u.team === 1 && u.stunT > 0)) { sawStun = true; break; }
-    }
-    assert(sawStun, 'Thrall должен оглушать врага (Storm Bolt)');
+    const s = new C.Street(
+      [
+        { type: 'crossbow', up: false, col: 4, side: -1, row: 1 },
+        { type: 'crossbow', up: false, col: 4, side: 1, row: 1 },
+      ],
+      [
+        { id: 0, type: 'goblin', spawn: 0, speed: 0, desire: 0.5, wallet: 1.25, from: null },
+        { id: 1, type: 'goblin', spawn: 0, speed: 0, desire: 100, wallet: 1.25, from: null },
+      ],
+      0.05,
+    );
+    s.step();
+    const [front, back] = s.active;
+    front.x = 4.5;
+    back.x = 4.0;
+    s.step();
+    assert.strictEqual(s.projs.length, 2, 'оба стрелка должны выстрелить');
+    assert.strictEqual(s.projs[0].tg, front, 'первый стрелок бьёт переднего гоблина');
+    assert.strictEqual(s.projs[1].tg, back, 'второй стрелок не должен оверкиллить переднего гоблина');
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) s.step();
+    assert.strictEqual(s.projs.length, 0);
+    assert.strictEqual(front.state, 'satisfied');
+    assert(back.left < back.desire, 'задний гоблин должен получить второй болт');
+    assert.strictEqual(back.inFlight, 0);
   }
 
-  // Armor break (Soul of Villain h05T, Ascendant h08Y)
-  for (const abid of ['h05T', 'h08Y']) {
-    const ar = new C.Arena([{ id: 1, typeId: abid, col: 3, row: 2 }], 2, [], mkKing(), C.SCALES[1], 29);
-    let sawBreak = false;
-    for (let i = 0; i < 120 && !ar.finished(); i++) {
-      ar.step();
-      if (ar.units.some(u => u.team === 1 && u.armorDebuffT > 0)) { sawBreak = true; break; }
-    }
-    assert(sawBreak, `${abid} должен снижать броню врага`);
-  }
-
-  // Evasion (Ancient Wandigoo h0BL, 50% dodge)
+  // 4) сплеш catapult при гибели основной цели в полёте: взрыв всё равно срабатывает в hitX и задевает соседа
   {
-    const ar = new C.Arena([{ id: 1, typeId: 'h0BL', col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 101);
-    const u = ar.units.find(x => x.typeId === 'h0BL');
-    let dodges = 0;
-    for (let i = 0; i < 60; i++) {
-      if (ar.applyHit(null, u, 10, 'chaos', false, null) === 0) dodges++;
-    }
-    assert(dodges > 10, `Ancient Wandigoo должен уклоняться (dodges=${dodges}/60)`);
-  }
-
-  // Lifesteal (Frenzy Ghoul h0CK, 15%)
-  {
-    const ar = new C.Arena([{ id: 1, typeId: 'h0CK', col: 3, row: 1 }], 1, [], mkKing(), C.SCALES[1], 44);
-    const gh = ar.units.find(x => x.typeId === 'h0CK');
-    gh.hp = 500;
-    const dummy = { id: 999, team: 1, kind: 'creep', alive: true, withdrawT: 0, armor: 0, armorType: 'unarmored', hp: 1000, maxHp: 1000, x: gh.x, y: gh.y - 40, r: 20, bounty: 0, leaked: false };
-    ar.applyHit(gh, dummy, 100, 'chaos', false, null);
-    assert(gh.hp > 510, 'Frenzy Ghoul должен восстанавливать ХП вампиризмом');
-  }
-
-  // Multishot (Elite Archer h09M)
-  {
-    const ar = new C.Arena([{ id: 1, typeId: 'h09M', col: 3, row: 3 }], 1, [], mkKing(), C.SCALES[1], 17);
-    let maxProjs = 0;
-    for (let i = 0; i < 120 && !ar.finished(); i++) {
-      ar.step();
-      if (ar.projs.length > maxProjs) maxProjs = ar.projs.length;
-    }
-    assert(maxProjs >= 2, `Elite Archer должен выпускать мультивыстрел (maxProjs=${maxProjs})`);
+    const s = new C.Street(
+      [{ type: 'catapult', up: false, col: 4, side: 1, row: 1 }],
+      [
+        { id: 0, type: 'knight', spawn: 0, speed: 0, desire: 10, wallet: 3, from: null },
+        { id: 1, type: 'knight', spawn: 0, speed: 0, desire: 100, wallet: 3, from: null },
+      ],
+      0.05,
+    );
+    s.step();
+    const [target, neighbor] = s.active;
+    target.x = 4.5;
+    neighbor.x = 3.8; // |3.8 - 4.5| = 0.7 <= splash.r (0.9)
+    s.step(); // вылет камня в hitX = 4.5
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(s.projs[0].hitX, 4.5);
+    target.left = 0; // имитируем гибель основной цели во время полёта камня
+    s.step(); // цель уходит в satisfied, камень всё ещё летит
+    assert.strictEqual(target.state, 'satisfied');
+    assert.strictEqual(s.projs.length, 1);
+    assert.strictEqual(neighbor.left, neighbor.desire);
+    for (let i = 0; i < 20 && s.projs.length > 0; i++) s.step();
+    assert.strictEqual(s.projs.length, 0);
+    assert.strictEqual(s.impacts.length, 1);
+    assert.strictEqual(s.impacts[0].kind, 'rock');
+    assert.strictEqual(s.impacts[0].x, 4.5);
+    const cat = C.BAL.shops.catapult.base;
+    const wantSplash = cat.rate * C.FIRE_CD.catapult * cat.splash.k * C.vsArmor('siege', 'knight');
+    assert(Math.abs((neighbor.desire - neighbor.left) - wantSplash) < 1e-9, 'сплеш должен сработать в hitX и задеть соседа');
   }
 });
 
-// ---------------------------------------------------------------- 14. Бот-против-бота по всем 14 расам + Prophet
-ok('бот-против-бота без ошибок на всех 14 расах (1×) и в режиме Prophet (1× и ×3)', () => {
-  const modes = C.RACES.map(r => r.id).concat(['prophet']);
-  for (const rid of modes) {
-    const g = C.newGame(500 + rid.length * 17, { scale: 1, race: rid });
-    for (let w = 1; w <= 5 && g.phase !== 'over'; w++) {
-      C.botMorning(g, 0, 'balanced');
-      C.botMorning(g, 1, 'aggressive');
-      C.startDay(g);
-      let ticks = 0;
-      while (g.phase === 'day' && ticks++ < 4000) C.tick(g);
-      assert(ticks < 4000, `${rid} W${w} не закончилась`);
-      assert(Number.isFinite(g.sides[0].gold) && Number.isFinite(g.sides[0].lumber), `${rid} NaN ресурсы`);
-      assert(Number.isFinite(g.sides[0].kingHp) && Number.isFinite(g.sides[1].kingHp), `${rid} NaN ХП Короля`);
-      if (g.phase === 'evening') C.nextMorning(g);
-    }
-  }
-  // Prophet в ×3
-  const g3 = C.newGame(909, { scale: 3, race: 'prophet' });
-  for (let w = 1; w <= 5 && g3.phase !== 'over'; w++) {
-    C.botMorning(g3, 0, 'balanced');
-    C.botMorning(g3, 1, 'defensive');
-    C.startDay(g3);
-    let ticks = 0;
-    while (g3.phase === 'day' && ticks++ < 4000) C.tick(g3);
-    assert(ticks < 4000 && Number.isFinite(g3.sides[0].kingHp));
-    if (g3.phase === 'evening') C.nextMorning(g3);
-  }
-});
-
-// ---------------------------------------------------------------- 15. P2P зеркальность в режиме Prophet
-ok('детерминизм и зеркальная симуляция P2P в режиме Prophet с перебросом', () => {
-  const host = C.newGame(12345, { scale: 1, race: 'prophet', isGuest: false });
-  const guest = C.newGame(12345, { scale: 1, race: 'prophet', isGuest: true });
-  assert.deepStrictEqual(host.sides[0].palette, guest.sides[1].palette, 'host.0 === guest.1');
-  assert.deepStrictEqual(host.sides[1].palette, guest.sides[0].palette, 'host.1 === guest.0');
-  assert.notDeepStrictEqual(host.sides[0].palette, host.sides[1].palette, 'разные роллы у сторон');
-
-  // Хозяин перебрасывает на 1-й волне
-  assert(C.act(host, 0, { kind: 'reroll' }).ok);
-
-  const cloneSide = s => JSON.parse(JSON.stringify({
-    raceId: s.raceId, palette: s.palette, rerollsLeft: s.rerollsLeft,
-    gold: s.gold, lumber: s.lumber, income: s.income,
-    foodCap: s.foodCap, wisps: s.wisps, lumberLv: s.lumberLv, farmLv: s.farmLv,
-    kingHp: s.kingHp, kingMaxHp: s.kingMaxHp, kingUpg: s.kingUpg, healsLeft: s.healsLeft,
-    earnedTotal: s.earnedTotal, sentTotal: s.sentTotal, nextId: s.nextId, ordered: s.ordered, units: s.units,
-  }));
-
-  for (let wave = 1; wave <= 4 && host.phase !== 'over'; wave++) {
-    C.botMorning(host, 0, 'balanced');
-    C.botMorning(host, 1, 'aggressive');
-    Object.assign(guest.sides[0], cloneSide(host.sides[1]));
-    Object.assign(guest.sides[1], cloneSide(host.sides[0]));
-    C.startDay(host);
-    C.startDay(guest);
-    while (host.phase === 'day') C.tick(host);
-    while (guest.phase === 'day') C.tick(guest);
-    assert.strictEqual(host.sides[0].kingHp, guest.sides[1].kingHp, `Prophet W${wave} kingHp mirror 0<->1`);
-    assert.strictEqual(host.sides[1].kingHp, guest.sides[0].kingHp, `Prophet W${wave} kingHp mirror 1<->0`);
-    assert.strictEqual(host.sides[0].gold, guest.sides[1].gold, `Prophet W${wave} gold mirror`);
-    assert.strictEqual(host.sides[0].lumber, guest.sides[1].lumber, `Prophet W${wave} lumber mirror`);
-    if (host.phase === 'evening') { C.nextMorning(host); C.nextMorning(guest); }
-  }
-});
-
-// ---------------------------------------------------------------- 16. Умный бот-ИИ
-ok('умный бот: лечит Короля <45%, не берёт рабочих после прорыва, контрит броню наёмниками и детерминирован', () => {
-  // 1) Лечение Короля при просадке ниже 45% ХП
-  const gHeal = C.newGame(501, { scale: 1, race: 'mech' });
-  gHeal.sides[1].kingHp = gHeal.sides[1].kingMaxHp * 0.35;
-  const healsBefore = gHeal.sides[1].healsLeft;
-  C.botMorning(gHeal, 1, 'balanced');
-  assert.strictEqual(gHeal.sides[1].healsLeft, healsBefore - 1, 'бот должен вылечить Короля при <45% ХП');
-  assert(gHeal.sides[1].kingHp > gHeal.sides[1].kingMaxHp * 0.55);
-
-  // 2) После прорыва на прошлой волне бот не покупает рабочих
-  const gLeak = C.newGame(502, { scale: 1, race: 'mech' });
-  gLeak.wave = 3;
-  gLeak.sides[1].gold = 400;
-  gLeak.sides[1].wisps = 1;
-  gLeak.sides[1].history.push({ wave: 2, leaks: 2 });
-  C.botMorning(gLeak, 1, 'balanced');
-  assert.strictEqual(gLeak.sides[1].wisps, 1, 'после прорыва бот не тратит золото на рабочего');
-
-  // 3) Контр-броня при выборе наёмников по снимку армии соперника
-  const heavyFighter = Object.values(C.FIGHTERS).find(f => f.stats.armorType === 'heavy');
-  const fortFighter = Object.values(C.FIGHTERS).find(f => f.stats.armorType === 'fortified');
-  assert(heavyFighter && fortFighter, 'в базе есть бойцы с heavy и fortified бронёй');
-
-  const gHeavy = C.newGame(503, { scale: 1, race: 'mech' });
-  gHeavy.wave = 3;
-  gHeavy.sides[1].gold = 0;
-  gHeavy.sides[1].lumber = 100;
-  gHeavy.snap = [{ units: [{ typeId: heavyFighter.id }] }, { units: [] }];
-  C.botMorning(gHeavy, 1, 'balanced');
-  assert.strictEqual(gHeavy.sides[1].ordered[0], 'h04T', 'против heavy брони бот выбирает магию (Отшельник)');
-
-  const gFort = C.newGame(504, { scale: 1, race: 'mech' });
-  gFort.wave = 3;
-  gFort.sides[1].gold = 0;
-  gFort.sides[1].lumber = 200;
-  gFort.snap = [{ units: [{ typeId: fortFighter.id }] }, { units: [] }];
-  C.botMorning(gFort, 1, 'balanced');
-  assert.strictEqual(gFort.sides[1].ordered[0], 'h04Y', 'против fortified брони бот выбирает осаду (Катапульта)');
-
-  // 4) Детерминизм двух прогонов с одинаковым seed
-  const runA = C.newGame(8888, { scale: 1, race: 'mech' });
-  const runB = C.newGame(8888, { scale: 1, race: 'mech' });
-  for (let w = 1; w <= 4 && runA.phase !== 'over'; w++) {
-    C.botMorning(runA, 0, 'balanced'); C.botMorning(runA, 1, 'aggressive');
-    C.botMorning(runB, 0, 'balanced'); C.botMorning(runB, 1, 'aggressive');
-    C.startDay(runA); C.startDay(runB);
-    while (runA.phase === 'day') C.tick(runA);
-    while (runB.phase === 'day') C.tick(runB);
-    assert.strictEqual(runA.sides[0].kingHp, runB.sides[0].kingHp, `W${w} kingHp[0] детерминизм`);
-    assert.strictEqual(runA.sides[1].kingHp, runB.sides[1].kingHp, `W${w} kingHp[1] детерминизм`);
-    assert.strictEqual(runA.sides[0].gold, runB.sides[0].gold, `W${w} gold[0] детерминизм`);
-    assert.strictEqual(runA.sides[1].lumber, runB.sides[1].lumber, `W${w} lumber[1] детерминизм`);
-    if (runA.phase === 'evening') { C.nextMorning(runA); C.nextMorning(runB); }
-  }
-});
-
-console.log('\nвсе проверки симуляции Legion TD пройдены: ' + passed);
+console.log(`\nвсе проверки пройдены: ${n}`);
