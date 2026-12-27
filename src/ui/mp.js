@@ -115,9 +115,12 @@ const MP = (function () {
   function linkOk() { return !(mp && mp.room && mp.room.linked) || mp.room.linked(); }
   function myPeer() { return mp?.room?.peers().find(p => p.isMe && p.sameTab)?.peer || null; }
 
-  async function joinGame(code, role) {
+  const validMode = m => m === 'prophet' || (m && C.KITS && C.KITS[m]);
+
+  async function joinGame(code, role, opts) {
     hooks.setMode('mp');
-    mp = { code, role, ready: false, room: null, oppPeer: null, lost: false, started: false, offSince: 0 };
+    const gameMode = (opts && validMode(opts.mode)) ? opts.mode : 'prophet';
+    mp = { code, role, gameMode, ready: false, room: null, oppPeer: null, lost: false, started: false, offSince: 0 };
     const room = await getRoom();
     if (!room) { hooks.onShowNoRoom(); return; }
     let r;
@@ -128,7 +131,9 @@ const MP = (function () {
     }
     if (!mp || mp.code !== code) { r.leave(); return; }
     mp.room = r;
-    r.presence({ v: 1, code, role, day: 0, ready: false, st: null, with: null }).catch(() => {});
+    const initPr = { v: 2, code, role, day: 0, ready: false, st: null, with: null };
+    if (role === 'host') initPr.mode = gameMode;
+    r.presence(initPr).catch(() => {});
     r.onPeers(() => mpUpdate());
     mpUpdate();
   }
@@ -144,11 +149,18 @@ const MP = (function () {
     const opp = mpOpp();
     if (!mp.started) {
       if (!opp) return;
-      if (mp.role === 'host') { mp.oppPeer = opp.peer; mp.started = true; mp.room.presence({ with: opp.peer }).catch(() => {}); mpStart(); }
-      else {
+      if (mp.role === 'host') {
+        mp.oppPeer = opp.peer; mp.started = true;
+        mp.room.presence({ with: opp.peer, mode: mp.gameMode }).catch(() => {});
+        mpStart(mp.gameMode);
+      } else {
         const me = myPeer();
-        if (opp.presence.with && me && opp.presence.with === me) { mp.oppPeer = opp.peer; mp.started = true; mpStart(); }
-        else if (opp.presence.with && me && opp.presence.with !== me) hooks.onShowBusy();
+        if (opp.presence.with && me && opp.presence.with === me) {
+          mp.oppPeer = opp.peer; mp.started = true;
+          const m = validMode(opp.presence.mode) ? opp.presence.mode : 'prophet';
+          mp.gameMode = m;
+          mpStart(m);
+        } else if (opp.presence.with && me && opp.presence.with !== me) hooks.onShowBusy();
       }
       return;
     }
@@ -157,15 +169,16 @@ const MP = (function () {
     mpCheck();
   }
 
-  function mpStart() {
+  function mpStart(gameMode) {
     mp.started = true;
     mp.room.presence({ day: 1, ready: false, st: null }).catch(() => {});
-    hooks.onStart();
+    hooks.onStart({ code: mp.code, role: mp.role, mode: gameMode || mp.gameMode || 'prophet' });
   }
 
   function mySt() {
     const g = hooks.getGame(), s = g.sides[0];
     return {
+      mode: s.mode, palette: s.palette, rerollsLeft: s.rerollsLeft || 0,
       coins: s.coins, influence: s.influence, conn: s.conn, bonus: s.bonus,
       trust: s.trust, trustMax: s.trustMax, upg: s.upg,
       nextId: s.nextId, ordered: s.ordered, earnedTotal: s.earnedTotal,
@@ -174,8 +187,13 @@ const MP = (function () {
     };
   }
 
-  function applyOpp(st) { // данные от другого игрока: проверяем всё, ничего не вставляем как разметку
+  function applyOpp(st) {
     const g = hooks.getGame(), o = g.sides[1], U = B.council.upgrades;
+    if (validMode(st.mode)) o.mode = st.mode;
+    if (Array.isArray(st.palette) && st.palette.length === 6 && st.palette.every(t => C.TYPES.includes(t))) {
+      o.palette = st.palette.slice();
+    }
+    if (typeof st.rerollsLeft === 'number') o.rerollsLeft = Math.max(0, st.rerollsLeft | 0);
     o.coins = num(st.coins, o.coins); o.influence = num(st.influence, o.influence);
     o.conn = num(st.conn, o.conn) | 0; o.bonus = num(st.bonus, o.bonus);
     o.trust = num(st.trust, o.trust); o.trustMax = num(st.trustMax, o.trustMax);
@@ -192,7 +210,7 @@ const MP = (function () {
       .map(sh => ({
         id: num(sh.id, 0) | 0,
         type: sh.type,
-        up: ['a', 'b', 'a2', 'b2'].includes(sh.up) ? sh.up : false,
+        up: (sh.up === 'a' || sh.up === 'b') ? sh.up : false,
         col: sh.col,
         side: sh.side,
         row: sh.row,
