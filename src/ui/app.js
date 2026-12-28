@@ -224,7 +224,8 @@
     if (!g) { el.innerHTML = ''; lastPanelKey = ''; return; }
     const pMe = g.players[myPlayer] || { gold: 0 };
     const selTower = selTowerId ? g.towers.find(t => t.id === selTowerId && t.owner === myPlayer) : null;
-    const hasEmptySel = !!(selCell && !C.towerAt(g, myPlayer, selCell.col, selCell.row));
+    const selGridIdx = selCell && selCell.gridIdx != null ? selCell.gridIdx : myPlayer;
+    const hasEmptySel = !!(selCell && !C.towerAt(g, selGridIdx, selCell.col, selCell.row));
     const countdownSec = Math.max(0, Math.ceil(g.waveTimer));
     const key = computePanelKey(pMe, selTower, hasEmptySel);
 
@@ -353,11 +354,12 @@
 
     el.querySelectorAll('[data-brush]').forEach(btn => {
       btn.addEventListener('click', () => {
-        if (!selCell || C.towerAt(g, myPlayer, selCell.col, selCell.row)) {
+        const gi = selCell && selCell.gridIdx != null ? selCell.gridIdx : myPlayer;
+        if (!selCell || C.towerAt(g, gi, selCell.col, selCell.row)) {
           toast('Сначала выбери клетку на поле');
           return;
         }
-        sendAction({ act: 'build', col: selCell.col, row: selCell.row, type: btn.dataset.brush });
+        sendAction({ act: 'build', gridIdx: gi, col: selCell.col, row: selCell.row, type: btn.dataset.brush });
       });
     });
 
@@ -581,7 +583,7 @@
     if (!g || g.over) return;
     if (typeof SFX !== 'undefined') SFX.unlock();
     const rect = EL.cv.getBoundingClientRect();
-    const cell = Render.screenToCell(e.clientX - rect.left, e.clientY - rect.top, g.mapId, myPlayer);
+    const cell = Render.screenToCell(e.clientX - rect.left, e.clientY - rect.top, g.mapId, myPlayer, g.mode);
     if (!cell) {
       selTowerId = null;
       selCell = null;
@@ -589,7 +591,7 @@
       renderPanel(false);
       return;
     }
-    const tw = C.towerAt(g, myPlayer, cell.col, cell.row);
+    const tw = C.towerAt(g, cell.gridIdx, cell.col, cell.row);
     if (tw) {
       selTowerId = tw.id;
       selCell = cell;

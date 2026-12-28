@@ -175,17 +175,23 @@ const Render = (function () {
     return flip ? { x: LW - wx, y: LH - wy } : { x: wx, y: wy };
   }
 
-  function screenToCell(px, py, mapId, myPlayer) {
+  function screenToCell(px, py, mapId, myPlayer, mode) {
     const wxRaw = (px - viewBox.ox) / viewBox.sx;
     const wyRaw = (py - viewBox.oy) / viewBox.sx;
     const flip = myPlayer === 1;
     const wx = flip ? LW - wxRaw : wxRaw;
     const wy = flip ? LH - wyRaw : wyRaw;
-    const grid = B.MAPS[mapId].grids[myPlayer];
-    if (wx < grid.x || wx > grid.x + grid.w || wy < grid.y || wy > grid.y + grid.h) return null;
-    const col = Math.min(grid.cols - 1, Math.max(0, Math.floor(((wx - grid.x) / grid.w) * grid.cols)));
-    const row = Math.min(grid.rows - 1, Math.max(0, Math.floor(((wy - grid.y) / grid.h) * grid.rows)));
-    return { col, row };
+    const allowed = mode === 'solo' ? [0, 1] : [myPlayer];
+    for (const gi of allowed) {
+      const grid = B.MAPS[mapId].grids[gi];
+      if (!grid) continue;
+      if (wx >= grid.x && wx <= grid.x + grid.w && wy >= grid.y && wy <= grid.y + grid.h) {
+        const col = Math.min(grid.cols - 1, Math.max(0, Math.floor(((wx - grid.x) / grid.w) * grid.cols)));
+        const row = Math.min(grid.rows - 1, Math.max(0, Math.floor(((wy - grid.y) / grid.h) * grid.rows)));
+        return { gridIdx: gi, col, row };
+      }
+    }
+    return null;
   }
 
   // ---------- Дорога и зелёный луг ----------
@@ -292,7 +298,7 @@ const Render = (function () {
   function drawTower(tw, mapId, s, flip) {
     const td = B.TOWERS[tw.type];
     const br = C.getBranchDef(tw.type, tw.branchId);
-    const wp = C.cellCenter(mapId, tw.owner, tw.col, tw.row);
+    const wp = C.cellCenter(mapId, C.towerGrid(tw), tw.col, tw.row);
     const q = toView(wp.x, wp.y, flip);
     const x = q.x, y = q.y;
 
@@ -616,9 +622,10 @@ const Render = (function () {
       const otherIdx = 1 - myIdx;
       const gMy = map.grids[myIdx];
       const gOther = map.grids[otherIdx];
-      const myLabel = g.mode === 'coop' ? 'Ты' : 'Твоё поле';
-      const otherLabel = g.mode === 'coop' ? 'Друг' : 'Союзная зона';
-      drawGrid(gOther, otherLabel, '#3d7a36', g.mapId === 'circle' ? 46 : 44, flip, null);
+      const myLabel = g.mode === 'coop' ? 'Ты' : 'Нижнее поле';
+      const otherLabel = g.mode === 'coop' ? 'Друг' : 'Верхнее поле';
+      const otherColor = g.mode === 'coop' ? '#3d7a36' : '#2e5aa8';
+      drawGrid(gOther, otherLabel, otherColor, g.mapId === 'circle' ? 46 : 44, flip, null);
       drawGrid(gMy, myLabel, '#2e5aa8', g.mapId === 'circle' ? 254 : 256, flip, null);
 
       // Линия стыка для карты «Общий круг»
@@ -675,9 +682,10 @@ const Render = (function () {
 
     // Динамическая подсветка выбранной клетки
     if (state.selCell) {
-      const cw = gMy.w / gMy.cols, ch = gMy.h / gMy.rows;
-      const wx = gMy.x + (state.selCell.col + 0.5) * cw;
-      const wy = gMy.y + (state.selCell.row + 0.5) * ch;
+      const selGrid = map.grids[state.selCell.gridIdx != null ? state.selCell.gridIdx : myIdx];
+      const cw = selGrid.w / selGrid.cols, ch = selGrid.h / selGrid.rows;
+      const wx = selGrid.x + (state.selCell.col + 0.5) * cw;
+      const wy = selGrid.y + (state.selCell.row + 0.5) * ch;
       const q = toView(wx, wy, flip);
       const pad = 1.8, szW = cw - pad * 2, szH = ch - pad * 2;
       rr(q.x - szW / 2 - 0.5, q.y - szH / 2 - 0.5, szW + 1, szH + 1, 5, 'rgba(255, 252, 224, 0.32)', '#1d2a14', 2);
@@ -713,7 +721,7 @@ const Render = (function () {
     for (const tw of g.towers) {
       if (tw.type === 'aura') {
         const aSpec = C.getAuraSpec(tw);
-        const wp = C.cellCenter(g.mapId, tw.owner, tw.col, tw.row);
+        const wp = C.cellCenter(g.mapId, C.towerGrid(tw), tw.col, tw.row);
         const q = toView(wp.x, wp.y, flip);
         const sel = state.selTowerId === tw.id;
         cx.save();
@@ -727,7 +735,7 @@ const Render = (function () {
         cx.restore();
       } else if (state.selTowerId === tw.id) {
         const st = C.getTowerStats(tw, g.towers, g.mapId);
-        const wp = C.cellCenter(g.mapId, tw.owner, tw.col, tw.row);
+        const wp = C.cellCenter(g.mapId, C.towerGrid(tw), tw.col, tw.row);
         const q = toView(wp.x, wp.y, flip);
         cx.save();
         cx.beginPath(); cx.arc(q.x, q.y, st.range, 0, Math.PI * 2);

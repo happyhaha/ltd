@@ -98,6 +98,10 @@ const Core = (function () {
     };
   }
 
+  function towerGrid(tw) {
+    return tw && tw.gridIdx != null ? tw.gridIdx : (tw ? tw.owner : 0);
+  }
+
   function getBranchDef(type, branchId) {
     const td = B.TOWERS[type];
     if (!td || !branchId) return null;
@@ -288,10 +292,10 @@ const Core = (function () {
     let extraDmg = 0, extraSpd = 0;
     let buffed = false;
     if (allTowers && allTowers.length) {
-      const tp = cellCenter(mapId, tower.owner, tower.col, tower.row);
+      const tp = cellCenter(mapId, towerGrid(tower), tower.col, tower.row);
       for (const a of allTowers) {
         if (a.type !== 'aura') continue;
-        const ap = cellCenter(mapId, a.owner, a.col, a.row);
+        const ap = cellCenter(mapId, towerGrid(a), a.col, a.row);
         const spec = getAuraSpec(a);
         if (Math.hypot(ap.x - tp.x, ap.y - tp.y) <= spec.auraR + 0.01) {
           buffed = true;
@@ -454,8 +458,8 @@ const Core = (function () {
     return g;
   }
 
-  function towerAt(g, owner, col, row) {
-    return g.towers.find(t => t.owner === owner && t.col === col && t.row === row) || null;
+  function towerAt(g, gridIdx, col, row) {
+    return g.towers.find(t => towerGrid(t) === gridIdx && t.col === col && t.row === row) || null;
   }
 
   function applyAction(g, playerIdx, act) {
@@ -463,19 +467,22 @@ const Core = (function () {
       return { ok: false, err: 'invalid' };
     }
     const p = g.players[playerIdx];
-    const grid = B.MAPS[g.mapId].grids[playerIdx];
 
     if (act.act === 'build') {
       const td = B.TOWERS[act.type];
       if (!td) return { ok: false, err: 'bad_type' };
+      const reqGrid = act.gridIdx != null ? (act.gridIdx | 0) : playerIdx;
+      const gridIdx = g.mode === 'solo' ? ((reqGrid === 0 || reqGrid === 1) ? reqGrid : playerIdx) : playerIdx;
+      const grid = B.MAPS[g.mapId].grids[gridIdx];
       const col = act.col | 0, row = act.row | 0;
       if (col < 0 || col >= grid.cols || row < 0 || row >= grid.rows) return { ok: false, err: 'out_of_bounds' };
-      if (towerAt(g, playerIdx, col, row)) return { ok: false, err: 'occupied' };
+      if (towerAt(g, gridIdx, col, row)) return { ok: false, err: 'occupied' };
       if (p.gold < td.cost) return { ok: false, err: 'no_gold' };
       p.gold -= td.cost;
       const tw = {
         id: g.nextId++,
         owner: playerIdx,
+        gridIdx,
         col,
         row,
         type: td.id,
@@ -486,7 +493,7 @@ const Core = (function () {
         cd: 0.1,
         fervor: 0,
         lastTargetId: null,
-        angle: playerIdx === 0 ? -Math.PI / 2 : Math.PI / 2,
+        angle: gridIdx === 0 ? -Math.PI / 2 : Math.PI / 2,
       };
       g.towers.push(tw);
       pushEvent(g, { kind: 'build', owner: playerIdx, towerId: tw.id, type: tw.type });
@@ -939,7 +946,7 @@ const Core = (function () {
       tw.cd -= dt;
       if (tw.cd <= 0) {
         const st = getTowerStats(tw, g.towers, g.mapId);
-        const pos = cellCenter(g.mapId, tw.owner, tw.col, tw.row);
+        const pos = cellCenter(g.mapId, towerGrid(tw), tw.col, tw.row);
         if (fireTower(g, tw, st, pos)) {
           tw.cd = st.cd;
         } else {
@@ -972,7 +979,7 @@ const Core = (function () {
       over: g.over,
       players: g.players.map(p => ({ gold: Math.floor(p.gold), kills: p.kills, dmg: Math.round(p.dmg) })),
       towers: g.towers.map(t => ({
-        id: t.id, owner: t.owner, col: t.col, row: t.row,
+        id: t.id, owner: t.owner, gridIdx: towerGrid(t), col: t.col, row: t.row,
         type: t.type, tier: t.tier, branchId: t.branchId,
         stats: t.stats.slice(), invested: t.invested,
         angle: Math.round((t.angle || 0) * 100) / 100,
@@ -1075,6 +1082,7 @@ const Core = (function () {
     getPath,
     samplePath,
     cellCenter,
+    towerGrid,
     getBranchDef,
     upgradeCost,
     branchCost,

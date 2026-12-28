@@ -295,4 +295,28 @@ test('Late-wave HP stays killable and Team-DPS soft cap prevents unkillable wall
   assert(r2.ok);
 });
 
+test('Solo mode allows building across both grids while Co-op keeps grids separate', () => {
+  for (const mapId of ['circle', 'eight']) {
+    const g = Core.newGame({ mapId, mode: 'solo', seed: 606 });
+    g.players[0].gold = 500;
+    const b0 = Core.applyAction(g, 0, { act: 'build', gridIdx: 0, col: 0, row: 0, type: 'sniper' });
+    const b1 = Core.applyAction(g, 0, { act: 'build', gridIdx: 1, col: 1, row: 0, type: 'magic' });
+    assert.strictEqual(b0.ok, true);
+    assert.strictEqual(b1.ok, true);
+    const tTop = Core.towerAt(g, 1, 1, 0);
+    assert(tTop && tTop.owner === 0 && tTop.gridIdx === 1, 'top-grid tower must be owned by player 0 in solo');
+    assert.strictEqual(Core.applyAction(g, 0, { act: 'upgrade', id: tTop.id }).ok, true);
+    assert.strictEqual(Core.applyAction(g, 0, { act: 'sell', id: tTop.id }).ok, true);
+  }
+
+  // Co-op ignores gridIdx=1 for player 0 and builds on own grid 0
+  const coop = Core.newGame({ mapId: 'circle', mode: 'coop', seed: 607 });
+  coop.players[0].gold = 300;
+  const r = Core.applyAction(coop, 0, { act: 'build', gridIdx: 1, col: 2, row: 1, type: 'sniper' });
+  assert.strictEqual(r.ok, true);
+  const placed = coop.towers[0];
+  assert.strictEqual(placed.gridIdx, 0, 'co-op player 0 cannot build on partner grid');
+  assert.strictEqual(placed.owner, 0);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED!`);
