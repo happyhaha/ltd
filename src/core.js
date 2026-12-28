@@ -144,6 +144,24 @@ const Core = (function () {
     return { ok: true, reason: null };
   }
 
+  function canAwaken(tower) {
+    if (!tower || !tower.branchId) return { ok: false, reason: 'need_branch' };
+    if (tower.awakened) return { ok: false, reason: 'already_awakened' };
+    if (towerPointsUsed(tower) < R.MAX_TOWER_POINTS) return { ok: false, reason: 'need_max_points' };
+    return { ok: true, reason: null };
+  }
+
+  function awakenCost(tower, g) {
+    if (!tower) return R.AWAKEN_BASE_COST;
+    let count = 0;
+    if (g && g.towers) {
+      for (const t of g.towers) {
+        if (t.owner === tower.owner && t.awakened) count += 1;
+      }
+    }
+    return R.AWAKEN_BASE_COST + count * R.AWAKEN_STEP_COST;
+  }
+
   function upgradeCost(tower, g) {
     const td = B.TOWERS[tower.type];
     if (!td || tower.tier >= 3) return 0;
@@ -183,7 +201,7 @@ const Core = (function () {
     return Math.max(4, Math.round(raw * (g.mode === 'coop' ? 0.7 : 1)));
   }
 
-  // ---------- Статы башни с учётом уровня, ветки, капа статов, аур и реликвий ----------
+  // ---------- Статы башни с учётом уровня, ветки, капа статов, Аганима, аур и реликвий ----------
   function getAuraSpec(tower, g) {
     if (tower.type !== 'aura') return null;
     const td = B.TOWERS.aura;
@@ -192,6 +210,7 @@ const Core = (function () {
     let dmgAura = td.baseDmgAura[lv];
     let spdAura = td.baseSpdAura[lv];
     let critAura = 0;
+    let critMulAura = 0;
     let cdrAura = 0;
     let rangeAura = 0;
 
@@ -214,6 +233,21 @@ const Core = (function () {
       }
     }
 
+    if (tower.awakened) {
+      auraR *= 1.45;
+      if (tower.branchId === 'beast') {
+        spdAura *= 1.55;
+        dmgAura *= 1.55;
+      } else if (tower.branchId === 'venge') {
+        dmgAura *= 1.55;
+        critAura *= 1.55;
+        critMulAura = 0.35;
+      } else if (tower.branchId === 'octarine') {
+        cdrAura = 0.62;
+        dmgAura = Math.max(dmgAura, 0.30);
+      }
+    }
+
     if (hasRelic(g, 'aura_reach')) {
       auraR *= 1.25;
       dmgAura *= 1.20;
@@ -223,8 +257,8 @@ const Core = (function () {
       rangeAura *= 1.20;
     }
 
-    auraR = Math.min(115, auraR);
-    return { auraR, dmgAura, spdAura, critAura, cdrAura, rangeAura };
+    auraR = Math.min(tower.awakened ? 148 : 115, auraR);
+    return { auraR, dmgAura, spdAura, critAura, critMulAura, cdrAura, rangeAura };
   }
 
   function getTowerStats(tower, allTowers, mapId, g) {
@@ -244,31 +278,44 @@ const Core = (function () {
 
     const out = {
       dmgType: td.dmgType,
+      awakened: !!tower.awakened,
       critChance: 0,
       critMul: 1,
       bossExecBonus: 0,
+      pureCrit: false,
       fervorStep: 0,
       fervorCap: 0,
+      keepFervor: false,
       targets: 1,
       splitMul: 1,
+      ricochet: false,
       zoneDps: 0,
       zoneDur: 0,
       zoneR: 0,
+      zoneVuln: 0,
+      doubleSalvo: false,
       armorShred: 0,
+      acidMinResist: R.MIN_PHYS_RESIST,
+      acidGoldBonus: 0,
       bounces: 1,
       bounceR: 0,
+      zeusUlt: false,
       hpPct: 0,
+      killReset: 0,
       poisonDur: 0,
       poisonDps: 0,
       explodeDmg: 0,
       explodeHpPct: 0,
       explodeR: 0,
+      chainPlague: false,
       stunDur: 0,
       spikeR: 0,
       novaR: 0,
+      applyVuln: 0,
       vortexDur: 0,
       vortexR: 0,
       vortexDps: 0,
+      vortexHpPct: 0,
       minCd: 0.11,
       isAura: false,
     };
@@ -283,6 +330,10 @@ const Core = (function () {
         out.critMul = 2.8 + s1 * 0.65;
         dmg += s2 * 24;
         out.bossExecBonus = s2 * 0.12;
+        if (tower.awakened) {
+          dmg *= 1.45;
+          out.pureCrit = true;
+        }
         break;
       case 'troll':
         out.fervorStep = 0.16 + s0 * 0.08;
@@ -290,39 +341,74 @@ const Core = (function () {
         dmg = dmg * 0.76 + s2 * 12;
         cd *= 0.68;
         out.minCd = 0.10;
+        if (tower.awakened) {
+          dmg *= 1.40;
+          out.targets = 2;
+          out.keepFervor = true;
+        }
         break;
       case 'medusa':
         out.targets = 3 + s0;
         out.splitMul = 0.64 + s1 * 0.14;
         dmg += s2 * 16;
+        if (tower.awakened) {
+          out.targets += 2;
+          dmg *= 1.35;
+          out.ricochet = true;
+        }
         break;
       case 'macropyre':
         out.zoneDps = 28 + s0 * 22;
         out.zoneDur = 3.2 + s1 * 0.8;
         out.zoneR = 28;
         cd *= Math.pow(0.88, s2);
+        if (tower.awakened) {
+          out.zoneDps *= 1.65;
+          out.zoneR = Math.round(out.zoneR * 1.45);
+          out.zoneVuln = 0.20;
+        }
         break;
       case 'calldown':
         splashR = 38 + s0 * 5;
         dmg += 28 + s1 * 34;
         cd *= Math.pow(0.88, s2);
+        if (tower.awakened) {
+          dmg *= 1.50;
+          out.doubleSalvo = true;
+        }
         break;
       case 'acidspray':
         out.armorShred = 0.25 + s0 * 0.12;
         out.zoneDps = 18 + s1 * 16;
         out.zoneR = 32 + s1 * 3;
         out.zoneDur = 3.8 + s2 * 0.9;
+        if (tower.awakened) {
+          out.zoneDps *= 1.70;
+          out.armorShred = Math.max(out.armorShred, 0.70);
+          out.acidMinResist = -0.65;
+          out.acidGoldBonus = 0.30;
+        }
         break;
       case 'zeus':
         out.bounces = 4 + s0;
         out.bounceR = 54;
         dmg += s1 * 22;
         cd *= Math.pow(0.88, s2);
+        if (tower.awakened) {
+          out.bounces += 4;
+          dmg *= 1.40;
+          out.zeusUlt = true;
+        }
         break;
       case 'lina':
         dmg = dmg * 3.6 + s0 * 80;
         cd = 2.7 * Math.pow(0.88, s1);
         out.hpPct = 0.025 + s2 * 0.015;
+        if (tower.awakened) {
+          dmg *= 1.55;
+          out.hpPct += 0.03;
+          out.killReset = 0.55;
+        }
         break;
       case 'sandking':
         out.explodeDmg = 48 + s0 * 36;
@@ -330,6 +416,11 @@ const Core = (function () {
         out.explodeR = 34 + s1 * 5;
         out.poisonDur = 4.0 + s2 * 1.0;
         out.poisonDps = 12 + s2 * 10;
+        if (tower.awakened) {
+          out.explodeDmg = Math.round(out.explodeDmg * 1.60);
+          out.poisonDps *= 1.60;
+          out.chainPlague = true;
+        }
         break;
       case 'lion':
         out.stunDur = Math.min(1.35, 0.75 + s0 * 0.14);
@@ -339,6 +430,11 @@ const Core = (function () {
         cd = Math.max(3.0, 4.2 * Math.pow(0.92, s1));
         out.minCd = 3.0;
         out.spikeR = Math.min(72, 36 + s2 * 6);
+        if (tower.awakened) {
+          dmg *= 2.0;
+          out.spikeR += 16;
+          out.applyVuln = 0.30;
+        }
         break;
       case 'cm_nova':
         slowPct = Math.min(0.75, 0.42 + s0 * 0.07);
@@ -346,6 +442,11 @@ const Core = (function () {
         dmg += s1 * 14;
         out.novaR = 40;
         cd *= Math.pow(0.88, s2);
+        if (tower.awakened) {
+          dmg *= 2.0;
+          out.novaR += 18;
+          out.applyVuln = 0.28;
+        }
         break;
       case 'enigma':
         out.vortexDur = Math.min(2.0, 1.35 + s0 * 0.15);
@@ -353,6 +454,11 @@ const Core = (function () {
         out.vortexDps = 26 + s0 * 20 + s2 * 14;
         cd = Math.max(5.0, 6.4 * Math.pow(0.94, s2));
         out.minCd = 5.0;
+        if (tower.awakened) {
+          out.vortexDps *= 2.2;
+          out.vortexHpPct = 0.025;
+          out.zoneVuln = 0.25;
+        }
         break;
     }
 
@@ -363,7 +469,7 @@ const Core = (function () {
     }
 
     // Применяем ближайшие ауры (свои И напарника через стык)
-    let bestDmgAura = 0, bestSpdAura = 0, bestCritAura = 0, bestCdrAura = 0, bestRangeAura = 0;
+    let bestDmgAura = 0, bestSpdAura = 0, bestCritAura = 0, bestCritMulAura = 0, bestCdrAura = 0, bestRangeAura = 0;
     let extraDmg = 0, extraSpd = 0;
     let buffed = false;
     if (allTowers && allTowers.length) {
@@ -379,6 +485,7 @@ const Core = (function () {
           if (spec.spdAura > bestSpdAura) { extraSpd += bestSpdAura * 0.25; bestSpdAura = spec.spdAura; }
           else extraSpd += spec.spdAura * 0.25;
           bestCritAura = Math.max(bestCritAura, spec.critAura);
+          bestCritMulAura = Math.max(bestCritMulAura, spec.critMulAura || 0);
           bestCdrAura = Math.max(bestCdrAura, spec.cdrAura);
           bestRangeAura = Math.max(bestRangeAura, spec.rangeAura);
         }
@@ -398,6 +505,9 @@ const Core = (function () {
     if (bestCritAura > 0) {
       out.critChance = Math.min(0.85, out.critChance + bestCritAura);
       if (out.critMul < 1.8) out.critMul = 1.8;
+    }
+    if (bestCritMulAura > 0 && out.critChance > 0) {
+      out.critMul += bestCritMulAura;
     }
 
     // Разгон Troll Warlord (Fervor)
@@ -672,6 +782,8 @@ const Core = (function () {
         tier: 1,
         branchId: null,
         stats: [1, 1, 1],
+        awakened: false,
+        shots: 0,
         invested: td.cost,
         cd: 0.1,
         fervor: 0,
@@ -730,6 +842,20 @@ const Core = (function () {
       return { ok: true, lv: tw.stats[idx], points: towerPointsUsed(tw) };
     }
 
+    if (act.act === 'awaken') {
+      const tw = g.towers.find(t => t.id === act.id && t.owner === playerIdx);
+      if (!tw) return { ok: false, err: 'not_found' };
+      const chk = canAwaken(tw);
+      if (!chk.ok) return { ok: false, err: chk.reason };
+      const cost = awakenCost(tw, g);
+      if (p.gold < cost) return { ok: false, err: 'no_gold' };
+      p.gold -= cost;
+      tw.awakened = true;
+      tw.invested += cost;
+      pushEvent(g, { kind: 'awaken', owner: playerIdx, towerId: tw.id, branchId: tw.branchId });
+      return { ok: true, cost };
+    }
+
     if (act.act === 'sell') {
       const i = g.towers.findIndex(t => t.id === act.id && t.owner === playerIdx);
       if (i < 0) return { ok: false, err: 'not_found' };
@@ -782,12 +908,17 @@ const Core = (function () {
       stunImmT: 0,
       acidT: 0,
       acidShred: 0,
+      acidMinResist: R.MIN_PHYS_RESIST,
+      acidGoldBonus: 0,
+      vulnT: 0,
+      vulnPct: 0,
       causticT: 0,
       causticDps: 0,
       causticDmg: 0,
       causticHpPct: 0,
       causticR: 0,
       causticOwner: 0,
+      causticChain: false,
       burnT: 0,
       hitT: 0,
       holdT: 0,
@@ -889,9 +1020,10 @@ const Core = (function () {
     meta = meta || {};
     const def = B.CREEPS[c.type];
 
-    // Щиты (как Refraction): удар снимает 1 слой (или 2 с реликвией Пробой щитов)
+    // Щиты (как Refraction): удар снимает 1 слой (или 2 с реликвией Пробой щитов / чистым критом)
     if (c.shields > 0 && !meta.isDot) {
-      const strip = hasRelic(g, 'shield_breaker') ? 2 : 1;
+      let strip = hasRelic(g, 'shield_breaker') ? 2 : 1;
+      if (meta.pureCrit) strip += 1;
       c.shields = Math.max(0, c.shields - strip);
       c.hitT = 0.1;
       if (meta.isCrit) {
@@ -902,12 +1034,18 @@ const Core = (function () {
 
     let dmg = rawDmg;
 
-    // Физическая броня и отрицательный срез брони (до -45% -> +45% урона!)
-    if (dmgType === 'phys') {
+    // Физическая броня и отрицательный срез брони (до -45%, с Аганимом Кислоты до -65%)
+    if (dmgType === 'phys' && !meta.pureCrit) {
       let shred = c.acidT > 0 ? c.acidShred : 0;
       if (hasRelic(g, 'shield_breaker')) shred += 0.15;
-      const effResist = Math.max(R.MIN_PHYS_RESIST, (def.physResist || 0) - shred);
+      const minRes = c.acidT > 0 ? Math.min(R.MIN_PHYS_RESIST, c.acidMinResist || R.MIN_PHYS_RESIST) : R.MIN_PHYS_RESIST;
+      const effResist = Math.max(minRes, (def.physResist || 0) - shred);
       dmg *= (1 - effResist);
+    }
+
+    // Уязвимость (Аганим огня / контроля / воронки)
+    if (c.vulnT > 0 && c.vulnPct > 0) {
+      dmg *= (1 + c.vulnPct);
     }
 
     // Реликвия «Хрупкий лёд»: +22% урона по замедленным / оглушённым / в воронке
@@ -925,6 +1063,11 @@ const Core = (function () {
       dmg += c.hp * 0.012;
     }
 
+    // Аганим PA: крит по боссу сносит +4.5% текущего HP
+    if (meta.pureCrit && def.isBoss) {
+      dmg += c.hp * 0.045;
+    }
+
     if (dmg < 1) dmg = 1;
 
     c.hp -= dmg;
@@ -932,7 +1075,7 @@ const Core = (function () {
     if (g.players[ownerIdx]) g.players[ownerIdx].dmg += dmg;
 
     if (meta.isCrit) {
-      pushEvent(g, { kind: 'crit', x: c.x, y: c.y, r: 13 });
+      pushEvent(g, { kind: 'crit', x: c.x, y: c.y, r: meta.pureCrit ? 16 : 13 });
       // Реликвия «Осколочный крит»: криты бьют 35% по площади
       if (!meta.noCritSplash && hasRelic(g, 'crit_splash')) {
         const snap = g.creeps.slice();
@@ -961,9 +1104,12 @@ const Core = (function () {
     if (c.hp <= 0) {
       const idx = g.creeps.indexOf(c);
       if (idx >= 0) g.creeps.splice(idx, 1);
-      g.players[ownerIdx].gold += c.bounty;
+      const goldGain = (c.acidT > 0 && c.acidGoldBonus > 0)
+        ? Math.round(c.bounty * (1 + c.acidGoldBonus))
+        : c.bounty;
+      g.players[ownerIdx].gold += goldGain;
       g.players[ownerIdx].kills += 1;
-      pushEvent(g, { kind: 'gold', x: c.x, y: c.y, v: c.bounty, owner: ownerIdx, isBoss: !!def.isBoss });
+      pushEvent(g, { kind: 'gold', x: c.x, y: c.y, v: goldGain, owner: ownerIdx, isBoss: !!def.isBoss });
 
       if (def.splits > 0) {
         for (let k = 0; k < def.splits; k++) {
@@ -971,13 +1117,22 @@ const Core = (function () {
         }
       }
 
-      // Чума Sand King: взрыв при смерти (база + % от maxHp погибшего)
+      // Едкий финал (Sand King): взрыв при смерти (+ цепное заражение с Аганимом!)
       if (c.causticT > 0 && (c.causticDmg > 0 || c.causticHpPct > 0)) {
         const burstDmg = c.causticDmg + Math.round(c.maxHp * (c.causticHpPct || 0));
         pushEvent(g, { kind: 'burst', x: c.x, y: c.y, r: c.causticR, bkind: 'acid' });
         const snapCreeps = g.creeps.slice();
         for (const other of snapCreeps) {
           if (other.hp > 0 && Math.hypot(other.x - c.x, other.y - c.y) <= c.causticR) {
+            if (c.causticChain && other.causticT <= 0) {
+              other.causticT = 3.5;
+              other.causticDps = Math.max(other.causticDps || 0, c.causticDps || 0);
+              other.causticDmg = Math.max(other.causticDmg || 0, c.causticDmg);
+              other.causticHpPct = Math.max(other.causticHpPct || 0, c.causticHpPct || 0);
+              other.causticR = Math.max(other.causticR || 0, c.causticR);
+              other.causticOwner = c.causticOwner;
+              other.causticChain = true;
+            }
             dealDamage(g, other, burstDmg, 'magic', c.causticOwner, { isDot: false, noRelicBurn: true });
           }
         }
@@ -1012,10 +1167,12 @@ const Core = (function () {
     if (!targets.length) return false;
     const primary = targets[0];
     tw.angle = Math.atan2(primary.y - pos.y, primary.x - pos.x);
+    tw.shots = (tw.shots || 0) + 1;
+    tw._nextCdMul = 1;
 
-    // Fervor (Troll Warlord)
+    // Пыл битвы (Troll Warlord)
     if (tw.branchId === 'troll') {
-      if (tw.lastTargetId === primary.id) tw.fervor = Math.min(20, (tw.fervor || 0) + 1);
+      if (st.keepFervor || tw.lastTargetId === primary.id) tw.fervor = Math.min(24, (tw.fervor || 0) + 1);
       else tw.fervor = Math.max(1, Math.floor((tw.fervor || 0) * 0.5));
       tw.lastTargetId = primary.id;
     }
@@ -1032,7 +1189,21 @@ const Core = (function () {
         }
         if (crit) dmg *= st.critMul;
         pushEvent(g, { kind: 'bolt', x1: pos.x, y1: pos.y, x2: tg.x, y2: tg.y, crit, owner: tw.owner, br: tw.branchId });
-        dealDamage(g, tg, dmg, 'phys', tw.owner, { isCrit: crit });
+        dealDamage(g, tg, dmg, 'phys', tw.owner, { isCrit: crit, pureCrit: !!(crit && st.pureCrit) });
+
+        // Аганим Медузы: рикошет каждой стрелы в ближайшего соседа
+        if (st.ricochet) {
+          let bounce = null, bd = 46;
+          for (const other of g.creeps) {
+            if (other === tg || other.hp <= 0) continue;
+            const d = Math.hypot(other.x - tg.x, other.y - tg.y);
+            if (d < bd) { bd = d; bounce = other; }
+          }
+          if (bounce) {
+            pushEvent(g, { kind: 'bolt', x1: tg.x, y1: tg.y, x2: bounce.x, y2: bounce.y, crit: false, owner: tw.owner, br: 'medusa' });
+            dealDamage(g, bounce, dmg * 0.65, 'phys', tw.owner, { isCrit: false });
+          }
+        }
       }
       return true;
     }
@@ -1044,20 +1215,33 @@ const Core = (function () {
         if (Math.hypot(tg.x - primary.x, tg.y - primary.y) <= st.splashR) {
           const crit = rollCrit();
           dealDamage(g, tg, st.dmg * (crit ? st.critMul : 1), 'phys', tw.owner, { isCrit: crit });
+          // Аганим Авиаудара: двойной залп + замедление
+          if (st.doubleSalvo && tg.hp > 0) {
+            if (!B.CREEPS[tg.type].unslowable) {
+              tg.slowPct = Math.max(tg.slowPct, 0.35);
+              tg.slowT = Math.max(tg.slowT, 2.0);
+            }
+            dealDamage(g, tg, st.dmg * 0.65, 'phys', tw.owner, { isCrit: false });
+          }
         }
       }
       if (tw.branchId === 'macropyre') {
         g.zones.push({
           kind: 'fire', x: primary.x, y: primary.y, r: st.zoneR,
-          dps: st.zoneDps, t: 0, dur: st.zoneDur, owner: tw.owner,
+          dps: st.zoneDps, vuln: st.zoneVuln || 0, t: 0, dur: st.zoneDur, owner: tw.owner,
         });
       } else if (tw.branchId === 'acidspray') {
         g.zones.push({
           kind: 'acid', x: primary.x, y: primary.y, r: st.zoneR,
-          dps: st.zoneDps, shred: st.armorShred, t: 0, dur: st.zoneDur, owner: tw.owner,
+          dps: st.zoneDps, shred: st.armorShred,
+          minResist: st.acidMinResist, goldBonus: st.acidGoldBonus || 0,
+          t: 0, dur: st.zoneDur, owner: tw.owner,
         });
       } else {
         pushEvent(g, { kind: 'burst', x: primary.x, y: primary.y, r: st.splashR, bkind: 'splash' });
+        if (st.doubleSalvo) {
+          pushEvent(g, { kind: 'burst', x: primary.x, y: primary.y, r: st.splashR * 1.15, bkind: 'crit' });
+        }
       }
       return true;
     }
@@ -1083,11 +1267,22 @@ const Core = (function () {
           const crit = rollCrit();
           dealDamage(g, tg, st.dmg * Math.pow(0.92, i) * (crit ? st.critMul : 1), 'magic', tw.owner, { isCrit: crit });
         });
+        // Аганим Зевса: каждый 3-й залп — ульт по 5 врагам на карте (+3% HP)
+        if (st.zeusUlt && tw.shots % 3 === 0) {
+          const alive = g.creeps.filter(c => c.hp > 0).sort((a, b) => b.hp - a.hp).slice(0, 5);
+          for (const zt of alive) {
+            pushEvent(g, { kind: 'chain', pts: [{ x: zt.x, y: Math.max(8, zt.y - 44) }, { x: zt.x, y: zt.y }], owner: tw.owner });
+            dealDamage(g, zt, st.dmg * 1.15 + zt.hp * 0.03, 'magic', tw.owner, { isCrit: false });
+          }
+        }
       } else if (tw.branchId === 'lina') {
         const crit = rollCrit();
         const pctDmg = primary.hp * (st.hpPct || 0);
         pushEvent(g, { kind: 'bolt', x1: pos.x, y1: pos.y, x2: primary.x, y2: primary.y, crit: true, lina: true, owner: tw.owner });
-        dealDamage(g, primary, (st.dmg + pctDmg) * (crit ? st.critMul : 1), 'magic', tw.owner, { isCrit: crit });
+        const killed = dealDamage(g, primary, (st.dmg + pctDmg) * (crit ? st.critMul : 1), 'magic', tw.owner, { isCrit: crit });
+        if (killed && st.killReset > 0) {
+          tw._nextCdMul = 1 - st.killReset;
+        }
       } else if (tw.branchId === 'sandking') {
         pushEvent(g, { kind: 'orb', x1: pos.x, y1: pos.y, x2: primary.x, y2: primary.y, col: '#96f23d', owner: tw.owner });
         primary.causticT = st.poisonDur;
@@ -1096,6 +1291,7 @@ const Core = (function () {
         primary.causticHpPct = Math.max(primary.causticHpPct || 0, st.explodeHpPct || 0);
         primary.causticR = Math.max(primary.causticR || 0, st.explodeR);
         primary.causticOwner = tw.owner;
+        if (st.chainPlague) primary.causticChain = true;
         dealDamage(g, primary, st.dmg, 'magic', tw.owner, {});
       } else {
         pushEvent(g, { kind: 'orb', x1: pos.x, y1: pos.y, x2: primary.x, y2: primary.y, col: '#a78bfa', owner: tw.owner });
@@ -1118,13 +1314,18 @@ const Core = (function () {
               tg.slowPct = Math.max(tg.slowPct, st.slowPct);
               tg.slowT = Math.max(tg.slowT, st.slowDur);
             }
+            if (st.applyVuln > 0) {
+              tg.vulnPct = Math.max(tg.vulnPct || 0, st.applyVuln);
+              tg.vulnT = Math.max(tg.vulnT || 0, 3.5);
+            }
             dealDamage(g, tg, st.dmg, 'magic', tw.owner, {});
           }
         }
       } else if (tw.branchId === 'enigma') {
         g.zones.push({
           kind: 'vortex', x: primary.x, y: primary.y, r: st.vortexR,
-          dps: st.vortexDps, t: 0, dur: st.vortexDur, owner: tw.owner,
+          dps: st.vortexDps, hpPct: st.vortexHpPct || 0, vuln: st.zoneVuln || 0,
+          t: 0, dur: st.vortexDur, owner: tw.owner,
         });
         pushEvent(g, { kind: 'burst', x: primary.x, y: primary.y, r: st.vortexR, bkind: 'vortex' });
       } else if (tw.branchId === 'cm_nova') {
@@ -1135,6 +1336,10 @@ const Core = (function () {
             if (!B.CREEPS[tg.type].unslowable) {
               tg.slowPct = Math.max(tg.slowPct, st.slowPct);
               tg.slowT = Math.max(tg.slowT, st.slowDur);
+            }
+            if (st.applyVuln > 0) {
+              tg.vulnPct = Math.max(tg.vulnPct || 0, st.applyVuln);
+              tg.vulnT = Math.max(tg.vulnT || 0, st.slowDur);
             }
             dealDamage(g, tg, st.dmg, 'magic', tw.owner, {});
           }
@@ -1178,7 +1383,7 @@ const Core = (function () {
       }
     }
 
-    // 2. Зоны на дороге (Macropyre, Acid Spray, Black Hole)
+    // 2. Зоны на дороге (Макропир, Кислотный туман, Чёрная дыра)
     for (let i = g.zones.length - 1; i >= 0; i--) {
       const z = g.zones[i];
       z.t += dt;
@@ -1188,12 +1393,18 @@ const Core = (function () {
         if (c.hp <= 0) continue;
         const dd = Math.hypot(c.x - z.x, c.y - z.y);
         if (dd <= z.r) {
+          if (z.vuln > 0) {
+            c.vulnPct = Math.max(c.vulnPct || 0, z.vuln);
+            c.vulnT = Math.max(c.vulnT || 0, 0.5);
+          }
           if (z.kind === 'fire') {
             c.burnT = 0.45;
             dealDamage(g, c, z.dps * dt, 'magic', z.owner, { isDot: true });
           } else if (z.kind === 'acid') {
             c.acidT = 0.55;
             c.acidShred = Math.max(c.acidShred, z.shred || 0.25);
+            if (z.minResist != null) c.acidMinResist = Math.min(c.acidMinResist || R.MIN_PHYS_RESIST, z.minResist);
+            if (z.goldBonus > 0) c.acidGoldBonus = Math.max(c.acidGoldBonus || 0, z.goldBonus);
             dealDamage(g, c, z.dps * dt, 'magic', z.owner, { isDot: true });
           } else if (z.kind === 'vortex') {
             if ((c.holdImmT || 0) <= 0) {
@@ -1210,7 +1421,8 @@ const Core = (function () {
               c.slowPct = Math.max(c.slowPct, 0.45);
               c.slowT = Math.max(c.slowT, 0.4);
             }
-            dealDamage(g, c, z.dps * dt, 'magic', z.owner, { isDot: true });
+            const vDmg = z.dps * dt + (z.hpPct > 0 ? c.maxHp * z.hpPct * dt : 0);
+            dealDamage(g, c, vDmg, 'magic', z.owner, { isDot: true });
           }
         }
       }
@@ -1228,7 +1440,11 @@ const Core = (function () {
       if (c.slowT > 0) { c.slowT -= dt; if (c.slowT <= 0) c.slowPct = 0; }
       if (c.stunT > 0) c.stunT -= dt;
       if (c.stunImmT > 0) c.stunImmT -= dt;
-      if (c.acidT > 0) { c.acidT -= dt; if (c.acidT <= 0) c.acidShred = 0; }
+      if (c.acidT > 0) {
+        c.acidT -= dt;
+        if (c.acidT <= 0) { c.acidShred = 0; c.acidMinResist = R.MIN_PHYS_RESIST; c.acidGoldBonus = 0; }
+      }
+      if (c.vulnT > 0) { c.vulnT -= dt; if (c.vulnT <= 0) c.vulnPct = 0; }
       if (c.burnT > 0) c.burnT -= dt;
       if (c.hitT > 0) c.hitT -= dt;
       if (c.holdT > 0) c.holdT -= dt;
@@ -1286,7 +1502,7 @@ const Core = (function () {
         const st = getTowerStats(tw, g.towers, g.mapId, g);
         const pos = cellCenter(g.mapId, towerGrid(tw), tw.col, tw.row);
         if (fireTower(g, tw, st, pos)) {
-          tw.cd = st.cd;
+          tw.cd = st.cd * (tw._nextCdMul || 1);
         } else {
           tw.cd = 0.08;
         }
@@ -1337,7 +1553,7 @@ const Core = (function () {
       towers: g.towers.map(t => ({
         id: t.id, owner: t.owner, gridIdx: towerGrid(t), col: t.col, row: t.row,
         type: t.type, tier: t.tier, branchId: t.branchId,
-        stats: t.stats.slice(), invested: t.invested,
+        stats: t.stats.slice(), awakened: !!t.awakened, invested: t.invested,
         angle: Math.round((t.angle || 0) * 100) / 100,
       })),
       creeps: g.creeps.map(c => {
@@ -1455,6 +1671,8 @@ const Core = (function () {
     getBranchDef,
     towerPointsUsed,
     canUpgradeStat,
+    canAwaken,
+    awakenCost,
     upgradeCost,
     branchCost,
     statCost,

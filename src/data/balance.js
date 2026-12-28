@@ -110,6 +110,8 @@ const BAL = (function () {
     MAX_TOWER_POINTS: 6,  // максимум 6 очков прокачки на одну башню (выбор специализации!)
     STAT_BASE_COST: 40,
     STAT_COST_MULS: [1, 1.65, 2.55, 3.8], // множитель цены для Ур.1->2, 2->3, 3->4, 4->5
+    AWAKEN_BASE_COST: 1800, // Скипетр Аганима: 1800 -> 2200 -> 2600 -> 3000...
+    AWAKEN_STEP_COST: 400,
     ANTI_HEAL_MUL: 0.25,  // огонь, кислота и яд режут реген на 75%
     MIN_PHYS_RESIST: -0.45, // отрицательная броня усиливает физ. урон до +45%
     RELIC_WAVES: [5, 10, 15, 20, 25],
@@ -130,11 +132,12 @@ const BAL = (function () {
       branches: [
         {
           id: 'pa_crit',
-          name: 'Крит (PA)',
-          short: 'Крит',
+          name: 'Удар милосердия',
+          short: 'Удар милосердия',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Сокрушительный крит и добивание боссов',
+          aghanim: '+45% урона; криты бьют сквозь броню и сносят +4.5% HP боссов',
           base: { critChance: 0.20, critMul: 2.8 },
           stats: [
             { key: 'chance', label: 'Шанс крита', delta: '+10%', baseCost: 42 },
@@ -144,11 +147,12 @@ const BAL = (function () {
         },
         {
           id: 'troll',
-          name: 'Пулемёт (Troll)',
-          short: 'Пулемёт',
+          name: 'Пыл битвы',
+          short: 'Пыл битвы',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Разгон скорости по цели и сбивание щитов',
+          aghanim: '+40% урона, стрельба по 2 целям и разгон не сбрасывается',
           base: { fervorStep: 0.16, fervorCap: 1.6 },
           stats: [
             { key: 'step', label: 'Разгон', delta: '+8%', baseCost: 38 },
@@ -158,11 +162,12 @@ const BAL = (function () {
         },
         {
           id: 'medusa',
-          name: 'Залп (Medusa)',
-          short: 'Залп',
+          name: 'Раздельный выстрел',
+          short: 'Разд. выстрел',
           ring: '#c084fc',
           hi: '#f3e8ff',
           desc: 'Веер болтов сразу по нескольким целям',
+          aghanim: '+2 цели, +35% урона и рикошет каждой стрелы в соседа',
           base: { targets: 3, splitMul: 0.64 },
           stats: [
             { key: 'targets', label: 'Цели', delta: '+1', baseCost: 46 },
@@ -187,11 +192,12 @@ const BAL = (function () {
       branches: [
         {
           id: 'macropyre',
-          name: 'Огонь (Jakiro)',
-          short: 'Огонь',
+          name: 'Макропир',
+          short: 'Макропир',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Полоса огня: жжёт толпу и режет реген −75%',
+          aghanim: 'Огонь шире и мощнее ×1.65; горящие получают +20% урона',
           base: { zoneDps: 28, zoneDur: 3.2, zoneR: 28 },
           stats: [
             { key: 'dps', label: 'Урон/сек', delta: '+22', baseCost: 40 },
@@ -201,11 +207,12 @@ const BAL = (function () {
         },
         {
           id: 'calldown',
-          name: 'Бомбы (Gyro)',
-          short: 'Бомбы',
+          name: 'Авиаудар',
+          short: 'Авиаудар',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Мощный обстрел по широкой зоне',
+          aghanim: 'Двойной залп (+50% урона) и замедление 35% в зоне взрыва',
           base: { splashR: 38, dmgBonus: 28 },
           stats: [
             { key: 'radius', label: 'Радиус', delta: '+5', baseCost: 36 },
@@ -215,11 +222,12 @@ const BAL = (function () {
         },
         {
           id: 'acidspray',
-          name: 'Кислота (Alch)',
-          short: 'Кислота',
+          name: 'Кислотный туман',
+          short: 'Кислот. туман',
           ring: '#8be838',
           hi: '#e8ffc2',
           desc: 'Срезает броню в минус (до −45%) и режет реген',
+          aghanim: 'Срез брони до −65%, урон ×1.7 и +30% золота за убитых в луже',
           base: { zoneDps: 18, zoneDur: 3.8, zoneR: 32, armorShred: 0.25 },
           stats: [
             { key: 'shred', label: 'Срез брони', delta: '+12%', baseCost: 42 },
@@ -243,11 +251,12 @@ const BAL = (function () {
       branches: [
         {
           id: 'zeus',
-          name: 'Молния (Zeus)',
-          short: 'Молния',
+          name: 'Цепная молния',
+          short: 'Цепная молния',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Цепь молний прыгает по всей толпе',
+          aghanim: '+4 отскока, +40% урона; каждый 3-й залп — ульт по 5 врагам (+3% HP)',
           base: { bounces: 4, bounceR: 54 },
           stats: [
             { key: 'bounces', label: 'Отскоки', delta: '+1', baseCost: 44 },
@@ -257,11 +266,12 @@ const BAL = (function () {
         },
         {
           id: 'lina',
-          name: 'Разряд (Lina)',
-          short: 'Разряд',
+          name: 'Клинок Лагуны',
+          short: 'Клинок Лагуны',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Удар по самому жирному + ожог % текущего HP',
+          aghanim: '+55% урона, +3% ожога HP; добивание сбрасывает КД на 55%',
           base: { nukeMul: 3.6, cd: 2.7, hpPct: 0.025 },
           stats: [
             { key: 'dmg', label: 'Урон разряда', delta: '+80', baseCost: 42 },
@@ -271,11 +281,12 @@ const BAL = (function () {
         },
         {
           id: 'sandking',
-          name: 'Чума (Sand)',
-          short: 'Чума',
+          name: 'Едкий финал',
+          short: 'Едкий финал',
           ring: '#96f23d',
           hi: '#eaffcc',
           desc: 'Яд режет реген; смерть взрывает соседей (% HP)',
+          aghanim: 'Урон ×1.6 и взрыв перекидывает яд на всех задетых (цепная реакция)',
           base: { poisonDur: 4.0, explodeDmg: 48, explodeR: 34 },
           stats: [
             { key: 'explode', label: 'Взрыв', delta: '+36 / +3% HP', baseCost: 42 },
@@ -301,11 +312,12 @@ const BAL = (function () {
       branches: [
         {
           id: 'lion',
-          name: 'Подкоп (Lion)',
-          short: 'Подкоп',
+          name: 'Земляной шип',
+          short: 'Земляной шип',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Подкоп по зоне + замедление (без вечного стана)',
+          aghanim: 'Урон ×2, радиус +16; задетые враги получают +30% урона',
           base: { stunDur: 0.75, slowPct: 0.36, slowDur: 2.2, spikeR: 36, cd: 4.2 },
           stats: [
             { key: 'stun', label: 'Урон + стан', delta: '+40 / +0.14с', baseCost: 40 },
@@ -315,11 +327,12 @@ const BAL = (function () {
         },
         {
           id: 'cm_nova',
-          name: 'Холод (CM)',
-          short: 'Холод',
+          name: 'Кристальная нова',
+          short: 'Крист. нова',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Ледяной взрыв сильно тормозит всю зону',
+          aghanim: 'Урон ×2, радиус +18; враги во льду получают +28% урона',
           base: { slowPct: 0.42, slowDur: 2.8, novaR: 40 },
           stats: [
             { key: 'slow', label: 'Замедление', delta: '+7%', baseCost: 40 },
@@ -329,11 +342,12 @@ const BAL = (function () {
         },
         {
           id: 'enigma',
-          name: 'Дыра (Enigma)',
-          short: 'Дыра',
+          name: 'Чёрная дыра',
+          short: 'Чёрная дыра',
           ring: '#c084fc',
           hi: '#f3e8ff',
           desc: 'Стягивает толпу в точку и наносит маг. урон',
+          aghanim: 'Урон ×2.2, жжёт 2.5% макс. HP/с и вешает +25% уязвимости',
           base: { vortexDur: 1.35, vortexR: 40, vortexDps: 26, cd: 6.4 },
           stats: [
             { key: 'dur', label: 'Урон + стяжка', delta: '+20/с +0.15с', baseCost: 44 },
@@ -360,11 +374,12 @@ const BAL = (function () {
       branches: [
         {
           id: 'beast',
-          name: 'Скорость (Beast)',
-          short: 'Скор.',
+          name: 'Внутренний зверь',
+          short: 'Внутр. зверь',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Ускоряет стрельбу соседних башен',
+          aghanim: 'Радиус ауры ×1.45, бонусы скорости и урона сильнее в 1.55×',
           base: { spdAura: 0.32, dmgAura: 0.12 },
           stats: [
             { key: 'spd', label: 'Скорость', delta: '+11%', baseCost: 42 },
@@ -374,11 +389,12 @@ const BAL = (function () {
         },
         {
           id: 'venge',
-          name: 'Урон (Venge)',
-          short: 'Урон',
+          name: 'Аура мести',
+          short: 'Аура мести',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Сильнее бьют и чаще критуют соседи',
+          aghanim: 'Радиус ×1.45, бонусы ×1.55 и +35% к силе крита соседей',
           base: { dmgAura: 0.36, critAura: 0.08 },
           stats: [
             { key: 'dmg', label: 'Урон ауры', delta: '+14%', baseCost: 42 },
@@ -388,11 +404,12 @@ const BAL = (function () {
         },
         {
           id: 'octarine',
-          name: 'КД (Octarine)',
-          short: 'КД',
+          name: 'Октарин',
+          short: 'Октарин',
           ring: '#c084fc',
           hi: '#f3e8ff',
           desc: 'Сокращает КД спеллов и слегка повышает дальность',
+          aghanim: 'Радиус ×1.45, макс. КД −62% и +30% к урону соседей',
           base: { cdrAura: 0.20, rangeAura: 0.10 },
           stats: [
             { key: 'cdr', label: 'Сниж. КД', delta: '+8%', baseCost: 44 },

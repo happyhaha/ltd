@@ -122,6 +122,8 @@
       else if (res.err === 'need_tier_3') toast('Сначала улучши до 3 уровня', true);
       else if (res.err === 'max_stat') toast('Стат уже на максимуме (Ур.5)', true);
       else if (res.err === 'max_points') toast(`Лимит очков башни (${R.MAX_TOWER_POINTS}/${R.MAX_TOWER_POINTS})`, true);
+      else if (res.err === 'need_max_points') toast(`Сначала вложи все ${R.MAX_TOWER_POINTS} очков`, true);
+      else if (res.err === 'already_awakened') toast('Аганим уже активирован');
       else if (res.err === 'final_wave') toast('Финальная волна уже идёт!');
       else if (res.err === 'pick_relic_first') toast('Сначала выбери реликвию');
       return;
@@ -130,7 +132,11 @@
     else if (act.act === 'sell') { selTowerId = null; sellConfirmId = null; toast(`Продано: +${res.refund}g`); }
     else if (act.act === 'share') toast(`Передано другу: +${res.amount}g`);
     else if (act.act === 'upgrade') toast(`Башня улучшена до Ур.${res.tier}`);
-    else if (act.act === 'next_wave') {
+    else if (act.act === 'awaken') {
+      const tw = g.towers.find(t => t.id === act.id);
+      const br = tw && C.getBranchDef(tw.type, tw.branchId);
+      toast(br ? `Аганим: ${br.name}!` : 'Скипетр Аганима активирован!');
+    } else if (act.act === 'next_wave') {
       toast(res.bonus > 0 ? `Волна ${res.wave}! Бонус +${res.bonus}g` : `Волна ${res.wave}!`);
     } else if (act.act === 'pick_relic') {
       const rel = B.RELIC_MAP[res.relicId];
@@ -250,7 +256,7 @@
     const nw = g.nextWaveInfo || {};
     const canEarly = (g.wave < R.MAX_CAMPAIGN_WAVE || g.overtime) && g.waveTimer > 0.5 ? 1 : 0;
     const relStr = (g.relics || []).join(',');
-    const base = `${Render.isAtlasReady() ? 1 : 0}:${g.mode}:${myPlayer}:${speed}:${g.wave}:${g.overtime ? 1 : 0}:${nw.label || ''}:${shareOk}:${canEarly}:${relStr}`;
+    const base = `${Render.isAtlasReady() ? 1 : 0}:${Render.isSpellReady() ? 1 : 0}:${g.mode}:${myPlayer}:${speed}:${g.wave}:${g.overtime ? 1 : 0}:${nw.label || ''}:${shareOk}:${canEarly}:${relStr}`;
     if (selTower) {
       let afford = '';
       if (selTower.tier < 3) {
@@ -258,13 +264,15 @@
       } else if (!selTower.branchId) {
         afford = pMe.gold >= C.branchCost(selTower, g) ? '1' : '0';
       } else {
+        const awCost = C.awakenCost(selTower, g);
+        const awAff = selTower.awakened ? 'A' : (C.canAwaken(selTower).ok ? (pMe.gold >= awCost ? `W1:${awCost}` : `W0:${awCost}`) : 'N');
         afford = [0, 1, 2].map(i => {
           const chk = C.canUpgradeStat(selTower, i);
           if (!chk.ok) return 'M';
           return pMe.gold >= C.statCost(selTower, i) ? '1' : '0';
-        }).join('');
+        }).join('') + ':' + awAff;
       }
-      return `${base}|T:${selTower.id}:${selTower.tier}:${selTower.branchId || ''}:${selTower.stats.join(',')}:${sellConfirmId === selTower.id ? 1 : 0}:${afford}`;
+      return `${base}|T:${selTower.id}:${selTower.tier}:${selTower.branchId || ''}:${selTower.awakened ? 1 : 0}:${selTower.stats.join(',')}:${sellConfirmId === selTower.id ? 1 : 0}:${afford}`;
     }
     const towerBits = B.TOWER_ORDER.map(t => (pMe.gold >= B.TOWERS[t].cost ? '1' : '0')).join('');
     return `${base}|B:${hasEmptySel ? 1 : 0}:${towerBits}`;
@@ -348,54 +356,95 @@
         controlsHtml = `
           <div class="sel-head">
             ${thumb ? `<img src="${thumb}" alt="">` : ''}
-            <div class="tx"><b>${td.name} · Ур.3</b><small>Выбери ветку-спелл</small></div>
+            <div class="tx"><b>${td.name} · Ур.3</b><small>Выбери магию из Доты</small></div>
             <button type="button" class="sel-sell ${confirmSell ? 'danger' : ''}" id="bSell">${confirmSell ? 'Точно?' : `+${refund}g`}</button>
             <button type="button" class="sel-x" id="bCloseSel" aria-label="Закрыть">×</button>
           </div>
           <div class="sel-grid">
-            ${td.branches.map(b => `
-              <button type="button" class="sel-up" data-br="${b.id}" ${pMe.gold < brCost ? 'disabled' : ''}>
-                <span>${b.short}</span>
-                <span class="up-c">${ICO.coin}${brCost}</span>
-              </button>
-            `).join('')}
+            ${td.branches.map(b => {
+              const sIco = Render.spellThumb(b.id);
+              return `
+                <button type="button" class="sel-up br-btn" data-br="${b.id}" ${pMe.gold < brCost ? 'disabled' : ''}>
+                  ${sIco ? `<img class="spell-ico" src="${sIco}" alt="">` : ''}
+                  <span class="br-nm">${b.short}</span>
+                  <span class="up-c">${ICO.coin}${brCost}</span>
+                </button>
+              `;
+            }).join('')}
           </div>
         `;
       } else {
         const pts = C.towerPointsUsed(selTower);
         const ptsFull = pts >= R.MAX_TOWER_POINTS;
+        const sIco = Render.spellThumb(br.id);
+        const aghIco = Render.spellThumb('aghanim');
+        const awCost = C.awakenCost(selTower, g);
+        const headImg = sIco
+          ? `<img class="spell-ico ${selTower.awakened ? 'aw' : ''}" src="${sIco}" alt="">`
+          : (thumb ? `<img src="${thumb}" alt="">` : '');
+        const pillHtml = selTower.awakened
+          ? '<span class="pts-pill aw">АГАНИМ</span>'
+          : `<span class="pts-pill ${ptsFull ? 'full' : ''}">${ptsFull ? 'MAX' : `${pts}/${R.MAX_TOWER_POINTS}`}</span>`;
+
+        let bodyHtml = '';
+        if (selTower.awakened) {
+          bodyHtml = `
+            <div class="agh-banner">
+              ${aghIco ? `<img class="spell-ico aw" src="${aghIco}" alt="">` : ''}
+              <div>
+                <b>Скипетр Аганима активен</b>
+                <small>${br.aghanim || br.desc}</small>
+              </div>
+            </div>
+          `;
+        } else if (ptsFull) {
+          bodyHtml = `
+            <button type="button" class="agh-btn" id="bAwaken" ${pMe.gold < awCost ? 'disabled' : ''}>
+              ${aghIco ? `<img class="spell-ico" src="${aghIco}" alt="">` : ''}
+              <div class="agh-tx">
+                <b>Скипетр Аганима (Пробуждение)</b>
+                <small>${br.aghanim || 'Супер-усиление башни'}</small>
+              </div>
+              <span class="agh-cost">${ICO.coin}${awCost}</span>
+            </button>
+          `;
+        } else {
+          bodyHtml = `
+            <div class="sel-grid">
+              ${br.stats.map((sd, idx) => {
+                const lv = (selTower.stats && selTower.stats[idx]) || 1;
+                const chk = C.canUpgradeStat(selTower, idx);
+                const cost = C.statCost(selTower, idx);
+                if (!chk.ok) {
+                  return `
+                    <button type="button" class="sel-up maxed" data-st="${idx}" disabled>
+                      <span>${sd.label}</span>
+                      <span class="up-c">Ур.${lv} · MAX</span>
+                    </button>
+                  `;
+                }
+                return `
+                  <button type="button" class="sel-up" data-st="${idx}" ${pMe.gold < cost ? 'disabled' : ''}>
+                    <span>${sd.label} ${sd.delta}</span>
+                    <span class="up-c">Ур.${lv}/${R.MAX_STAT_LV} · ${ICO.coin}${cost}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `;
+        }
+
         controlsHtml = `
           <div class="sel-head">
-            ${thumb ? `<img src="${thumb}" alt="">` : ''}
+            ${headImg}
             <div class="tx">
-              <b>${br.name}<span class="pts-pill ${ptsFull ? 'full' : ''}">${ptsFull ? 'MAX' : `${pts}/${R.MAX_TOWER_POINTS}`}</span></b>
+              <b>${br.name}${pillHtml}</b>
               <small>${br.desc}</small>
             </div>
             <button type="button" class="sel-sell ${confirmSell ? 'danger' : ''}" id="bSell">${confirmSell ? 'Точно?' : `+${refund}g`}</button>
             <button type="button" class="sel-x" id="bCloseSel" aria-label="Закрыть">×</button>
           </div>
-          <div class="sel-grid">
-            ${br.stats.map((sd, idx) => {
-              const lv = (selTower.stats && selTower.stats[idx]) || 1;
-              const chk = C.canUpgradeStat(selTower, idx);
-              const cost = C.statCost(selTower, idx);
-              if (!chk.ok) {
-                const capLbl = chk.reason === 'max_stat' ? `Ур.${lv} · MAX` : `Ур.${lv} · Лимит`;
-                return `
-                  <button type="button" class="sel-up maxed" data-st="${idx}" disabled>
-                    <span>${sd.label}</span>
-                    <span class="up-c">${capLbl}</span>
-                  </button>
-                `;
-              }
-              return `
-                <button type="button" class="sel-up" data-st="${idx}" ${pMe.gold < cost ? 'disabled' : ''}>
-                  <span>${sd.label} ${sd.delta}</span>
-                  <span class="up-c">Ур.${lv}/${R.MAX_STAT_LV} · ${ICO.coin}${cost}</span>
-                </button>
-              `;
-            }).join('')}
-          </div>
+          ${bodyHtml}
         `;
       }
       middle = `<div class="sel-bar">${controlsHtml}</div>`;
@@ -458,6 +507,8 @@
     el.querySelectorAll('[data-st]').forEach(btn => {
       btn.addEventListener('click', () => sendAction({ act: 'stat', id: selTower.id, statIdx: Number(btn.dataset.st) }));
     });
+    const awBtn = $('bAwaken');
+    if (awBtn && selTower) awBtn.addEventListener('click', () => sendAction({ act: 'awaken', id: selTower.id }));
     const sellBtn = $('bSell');
     if (sellBtn && selTower) {
       sellBtn.addEventListener('click', () => {

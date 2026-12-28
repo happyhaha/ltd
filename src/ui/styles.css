@@ -566,3 +566,85 @@ footer{
   font-size:11.5px;
   font-weight:700;
 }
+.spell-ico{
+  width:30px;
+  height:30px;
+  border-radius:6px;
+  border:1.5px solid #6b4e1e;
+  box-shadow:0 1px 4px rgba(0,0,0,.35);
+  object-fit:cover;
+  flex:none;
+  display:block;
+}
+.spell-ico.aw{
+  border-color:#45d9ff;
+  box-shadow:0 0 8px rgba(69,217,255,.75),0 1px 4px rgba(0,0,0,.45);
+}
+.sel-up.br-btn{
+  padding:4px 3px 3px;
+  gap:2px;
+  min-height:64px;
+}
+.sel-up.br-btn .spell-ico{
+  width:32px;
+  height:32px;
+}
+.sel-up.br-btn .br-nm{
+  font-size:10.5px;
+  line-height:1.1;
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.agh-btn{
+  width:100%;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:6px 8px;
+  border-radius:10px;
+  background:linear-gradient(135deg,#133663 0%,#1d5996 55%,#133663 100%);
+  border:1.5px solid #59dcff;
+  color:#f2fbff;
+  text-align:left;
+  box-shadow:0 2px 10px rgba(24,116,184,.35);
+}
+.agh-btn:disabled{opacity:.52;filter:saturate(.6)}
+.agh-btn .spell-ico{width:34px;height:34px;border-color:#7ce8ff}
+.agh-btn .agh-tx{flex:1;min-width:0}
+.agh-btn .agh-tx b{display:block;font-size:12px;color:#fff6cc;line-height:1.15}
+.agh-btn .agh-tx small{display:block;font-size:10.5px;color:#d0efff;line-height:1.2;margin-top:1px}
+.agh-btn .agh-cost{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  padding:3px 7px;
+  border-radius:999px;
+  background:rgba(10,24,46,.65);
+  border:1px solid #f0c243;
+  color:#ffe27a;
+  font-size:12px;
+  font-weight:800;
+  font-variant-numeric:tabular-nums;
+}
+.agh-btn .agh-cost .ico{width:12px;height:12px}
+.agh-banner{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:5px 8px;
+  border-radius:9px;
+  background:linear-gradient(135deg,#102f52,#1a4a78);
+  border:1.5px solid #59dcff;
+  color:#eaf9ff;
+}
+.agh-banner .spell-ico{width:30px;height:30px;border-color:#7ce8ff}
+.agh-banner b{display:block;font-size:11.5px;color:#7ce8ff;line-height:1.15}
+.agh-banner small{display:block;font-size:10.5px;color:#e4f5ff;line-height:1.2}
+.pts-pill.aw{
+  background:linear-gradient(135deg,#164b80,#2476b8);
+  border-color:#68e5ff;
+  color:#e8fbff;
+}

@@ -260,4 +260,50 @@ test('Solo mode allows building across both grids while Co-op keeps grids separa
   assert.strictEqual(coop.towers[0].gridIdx, 0);
 });
 
+test('Aghanim Awakening requires 6/6 points, escalates cost (1800->2200), boosts power, and syncs in snapshot', () => {
+  const g = Core.newGame({ mapId: 'circle', mode: 'coop', seed: 909 });
+  g.players[0].gold = 10000;
+
+  const r1 = Core.applyAction(g, 0, { act: 'build', col: 0, row: 0, type: 'sniper' });
+  Core.applyAction(g, 0, { act: 'upgrade', id: r1.towerId });
+  Core.applyAction(g, 0, { act: 'upgrade', id: r1.towerId });
+  Core.applyAction(g, 0, { act: 'branch', id: r1.towerId, branchId: 'pa_crit' });
+  const tw1 = g.towers[0];
+
+  // Blocked before 6/6 points
+  assert.strictEqual(Core.applyAction(g, 0, { act: 'awaken', id: tw1.id }).err, 'need_max_points');
+
+  // Spend 6 points
+  for (let i = 0; i < 4; i++) Core.applyAction(g, 0, { act: 'stat', id: tw1.id, statIdx: 0 });
+  for (let i = 0; i < 2; i++) Core.applyAction(g, 0, { act: 'stat', id: tw1.id, statIdx: 1 });
+
+  const stBefore = Core.getTowerStats(tw1, g.towers, g.mapId, g);
+  assert.strictEqual(Core.awakenCost(tw1, g), 1800);
+  const aw1 = Core.applyAction(g, 0, { act: 'awaken', id: tw1.id });
+  assert.strictEqual(aw1.ok, true);
+  assert.strictEqual(aw1.cost, 1800);
+  assert.strictEqual(tw1.awakened, true);
+  assert.strictEqual(Core.applyAction(g, 0, { act: 'awaken', id: tw1.id }).err, 'already_awakened');
+
+  const stAfter = Core.getTowerStats(tw1, g.towers, g.mapId, g);
+  assert(stAfter.dmg > stBefore.dmg * 1.4, 'awakened PA must gain +45% dmg');
+  assert.strictEqual(stAfter.pureCrit, true);
+
+  // Second tower awakening escalates to 2200g
+  const r2 = Core.applyAction(g, 0, { act: 'build', col: 1, row: 0, type: 'magic' });
+  Core.applyAction(g, 0, { act: 'upgrade', id: r2.towerId });
+  Core.applyAction(g, 0, { act: 'upgrade', id: r2.towerId });
+  Core.applyAction(g, 0, { act: 'branch', id: r2.towerId, branchId: 'lina' });
+  const tw2 = g.towers[1];
+  for (let i = 0; i < 4; i++) Core.applyAction(g, 0, { act: 'stat', id: tw2.id, statIdx: 0 });
+  for (let i = 0; i < 2; i++) Core.applyAction(g, 0, { act: 'stat', id: tw2.id, statIdx: 2 });
+  assert.strictEqual(Core.awakenCost(tw2, g), 2200);
+  assert.strictEqual(Core.applyAction(g, 0, { act: 'awaken', id: tw2.id }).cost, 2200);
+
+  // Snapshot preserves awakened flag
+  const snap = Core.exportSnapshot(g, 0);
+  assert.strictEqual(snap.towers[0].awakened, true);
+  assert.strictEqual(snap.towers[1].awakened, true);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED!`);

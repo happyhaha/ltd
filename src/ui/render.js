@@ -14,12 +14,16 @@ const Render = (function () {
   let atlasReady = false;
   const bgImg = typeof Image !== 'undefined' ? new Image() : null;
   let bgReady = false;
+  const spellImg = typeof Image !== 'undefined' ? new Image() : null;
+  let spellReady = false;
   let onReadyCb = null;
   const RECTS = (typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.rects) ? ATLAS_DATA.rects : {};
+  const SPELL_RECTS = (typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.spellRects) ? ATLAS_DATA.spellRects : {};
   const SPRITE_CROPS = {
     north_gate: [4, 8, 353, 75],
   };
   const ICONS = {};
+  const SPELL_ICONS = {};
 
   let cv = null, cx = null, mainCx = null;
   let cssW = 0, cssH = 0, curDpr = 1;
@@ -86,6 +90,18 @@ const Render = (function () {
         if (onReadyCb) onReadyCb();
       }
     }
+    if (spellImg && typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.spellUri) {
+      spellImg.onload = () => {
+        spellReady = true;
+        for (const k in SPELL_ICONS) delete SPELL_ICONS[k];
+        if (onReadyCb) onReadyCb();
+      };
+      spellImg.src = ATLAS_DATA.spellUri;
+      if (spellImg.complete && spellImg.naturalWidth > 0 && !spellReady) {
+        spellReady = true;
+        if (onReadyCb) onReadyCb();
+      }
+    }
     if (bgImg && typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.bgUri) {
       bgImg.onload = () => { bgReady = true; terrainCache.key = ''; };
       bgImg.src = ATLAS_DATA.bgUri;
@@ -113,6 +129,18 @@ const Render = (function () {
     const cctx = c.getContext('2d');
     drawSprite(td.sprite, cctx, 4, 4, 72, 72);
     return ICONS[type] = c.toDataURL();
+  }
+
+  function spellThumb(id) {
+    if (!id) return '';
+    if (SPELL_ICONS[id]) return SPELL_ICONS[id];
+    const r = SPELL_RECTS[id];
+    if (!r || !spellReady || !spellImg || typeof document === 'undefined') return '';
+    const c = document.createElement('canvas');
+    c.width = c.height = 72;
+    const cctx = c.getContext('2d');
+    cctx.drawImage(spellImg, r[0], r[1], r[2], r[3], 0, 0, 72, 72);
+    return SPELL_ICONS[id] = c.toDataURL();
   }
 
   // ---------- Примитивы ----------
@@ -295,16 +323,24 @@ const Render = (function () {
   }
 
   // ---------- Башни (реальные спрайты из atlas.webp) ----------
-  function drawTower(tw, mapId, s, flip) {
+  function drawTower(tw, mapId, s, flip, t) {
     const td = B.TOWERS[tw.type];
     const br = C.getBranchDef(tw.type, tw.branchId);
     const wp = C.cellCenter(mapId, C.towerGrid(tw), tw.col, tw.row);
     const q = toView(wp.x, wp.y, flip);
     const x = q.x, y = q.y;
 
+    // Свечение Скипетра Аганима под пробуждённой башней
+    if (tw.awakened) {
+      const pulse = 1 + Math.sin((t || 0) * 4.2 + tw.id) * 0.08;
+      const by = y + s * 0.08;
+      ell(x, by, s * 0.58 * pulse, s * 0.45 * pulse, 'rgba(56, 208, 255, 0.24)', '#5ee7ff', Math.max(1.8, s * 0.06));
+      ell(x, by, s * 0.64 * pulse, s * 0.50 * pulse, null, 'rgba(255, 224, 102, 0.72)', Math.max(1.1, s * 0.032));
+    }
+
     // Кольцо уровня / ветки (drawTowerRim)
     if (tw.tier >= 2 || br) {
-      const uc = br ? br.ring : (tw.tier === 3 ? '#f0bd2e' : '#dfe8f0');
+      const uc = tw.awakened ? '#5ee7ff' : (br ? br.ring : (tw.tier === 3 ? '#f0bd2e' : '#dfe8f0'));
       const rx = s * 0.44, ry = s * 0.34, by = y + s * 0.08;
       ell(x, by, rx, ry, null, 'rgba(26,18,10,0.52)', Math.max(2.6, s * 0.08));
       ell(x, by, rx, ry, uc + '24', uc, Math.max(1.6, s * 0.05));
@@ -316,7 +352,7 @@ const Render = (function () {
     // Контактная тень
     ell(x + 1, y + s * 0.14, s * 0.36, s * 0.24, 'rgba(26,20,10,0.36)');
 
-    const sz = s * (tw.tier === 3 ? 1.15 : tw.tier === 2 ? 1.07 : 0.98);
+    const sz = s * (tw.awakened ? 1.22 : tw.tier === 3 ? 1.15 : tw.tier === 2 ? 1.07 : 0.98);
     cx.save();
     cx.translate(x, y);
     if (tw.type === 'sniper' || tw.type === 'catapult') {
@@ -327,19 +363,20 @@ const Render = (function () {
     drawSprite(td.sprite, cx, -sz / 2, -sz / 2, sz, sz);
     cx.restore();
 
-    // Значки уровня и ветки (drawTowerBadges)
+    // Значки уровня, ветки и Аганима
     if (br) {
       const gx = x + s * 0.33, gy = y - s * 0.31, gr = Math.max(3.8, s * 0.11);
-      poly([[gx, gy - gr], [gx + gr * 0.85, gy], [gx, gy + gr], [gx - gr * 0.85, gy]], br.ring, '#2b2118', 1.1);
-      ell(gx - gr * 0.15, gy - gr * 0.2, Math.max(1, gr * 0.24), Math.max(1, gr * 0.2), br.hi);
+      poly([[gx, gy - gr], [gx + gr * 0.85, gy], [gx, gy + gr], [gx - gr * 0.85, gy]], tw.awakened ? '#47d9ff' : br.ring, '#182436', 1.1);
+      ell(gx - gr * 0.15, gy - gr * 0.2, Math.max(1, gr * 0.24), Math.max(1, gr * 0.2), tw.awakened ? '#e8fbff' : br.hi);
       const totalLv = C.towerPointsUsed ? C.towerPointsUsed(tw) : ((tw.stats[0] || 1) + (tw.stats[1] || 1) + (tw.stats[2] || 1) - 3);
-      if (totalLv >= B.RULES.MAX_TOWER_POINTS) {
+      if (tw.awakened) {
+        drawStar(x - s * 0.33, y - s * 0.31, Math.max(6.0, s * 0.19), '#68ebff', '#0b385c', 1.2);
+      } else if (totalLv >= B.RULES.MAX_TOWER_POINTS) {
         drawStar(x - s * 0.33, y - s * 0.31, Math.max(5.4, s * 0.16), '#ffe052', '#5c3d06', 1.1);
       } else if (totalLv >= 3) {
         drawStar(x - s * 0.33, y - s * 0.31, Math.max(4.4, s * 0.13), '#fff3a8', '#5c3d06', 0.9);
       }
     } else if (tw.tier >= 2) {
-      // Точки базового уровня 1..3
       for (let i = 0; i < tw.tier; i++) {
         ell(x - (tw.tier - 1) * 3.2 + i * 6.4, y + s * 0.36, 2.2, 2.2, tw.tier === 3 ? '#f0bd2e' : '#e6eef2', '#261d14', 0.8);
       }
@@ -569,7 +606,7 @@ const Render = (function () {
         });
         if (onSfx) onSfx('kill', ev);
       } else if (ev.kind === 'build' && onSfx) onSfx('build', ev);
-      else if ((ev.kind === 'upgrade' || ev.kind === 'branch' || ev.kind === 'stat' || ev.kind === 'relic') && onSfx) onSfx('upgrade', ev);
+      else if ((ev.kind === 'upgrade' || ev.kind === 'branch' || ev.kind === 'stat' || ev.kind === 'relic' || ev.kind === 'awaken') && onSfx) onSfx('upgrade', ev);
       else if (ev.kind === 'sell' && onSfx) onSfx('sell', ev);
       else if (ev.kind === 'wave' && onSfx) onSfx('wave', ev);
       else if (ev.kind === 'victory' && onSfx) onSfx('upgrade', ev);
@@ -853,7 +890,7 @@ const Render = (function () {
     // 10. Башни (настоящие спрайты)
     const towerSz = Math.min(31, cellSize * 0.84);
     for (const tw of g.towers) {
-      drawTower(tw, g.mapId, towerSz, flip);
+      drawTower(tw, g.mapId, towerSz, flip, g.time);
     }
 
     // 11. Всплывающие +золото / КРИТ!
@@ -872,5 +909,5 @@ const Render = (function () {
     cx.restore();
   }
 
-  return { init, clearVfx, towerThumb, isAtlasReady: () => atlasReady, screenToCell, draw };
+  return { init, clearVfx, towerThumb, spellThumb, isAtlasReady: () => atlasReady, isSpellReady: () => spellReady, screenToCell, draw };
 })();
