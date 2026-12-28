@@ -1,37 +1,153 @@
-// Баланс: матчи бот против бота. Запуск: npm run balance [сидов на пару стилей]
-const C = require('../src/core.js');
-const styles = ['balanced', 'aggressive', 'defensive'];
-const N = +process.argv[2] || 6;
-function play(seed, sa, sb) {
-  const g = C.newGame(seed);
-  for (let guard = 0; g.phase !== 'over' && guard < 80; guard++) {
-    C.botMorning(g, 0, sa); C.botMorning(g, 1, sb); C.startDay(g);
-    let n = 0; while (g.phase === 'day' && n++ < 40000) C.tick(g);
-    if (g.phase === 'evening') C.nextMorning(g);
+// Прогон баланса 30-волновой кампании: проверяем разные билды, карты и 3 сложности.
+const Core = require('../src/core.js');
+const B = Core.BAL;
+const R = B.RULES;
+
+const BUILDS = {
+  crit_acid: [
+    { grid: 0, col: 0, row: 0, type: 'sniper', br: 'pa_crit', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 3, row: 0, type: 'magic', br: 'zeus', stats: [1, 2, 0, 1, 2, 0] },
+    { grid: 0, col: 1, row: 0, type: 'catapult', br: 'acidspray', stats: [0, 1, 0, 2, 1, 0] },
+    { grid: 0, col: 2, row: 0, type: 'control', br: 'cm_nova', stats: [0, 2, 1, 0, 2, 1] },
+    { grid: 0, col: 1, row: 1, type: 'aura', br: 'venge', stats: [0, 2, 1, 0, 2, 0] },
+    { grid: 0, col: 2, row: 1, type: 'sniper', br: 'troll', stats: [2, 1, 0, 2, 1, 2] },
+    { grid: 1, col: 0, row: 1, type: 'magic', br: 'lina', stats: [2, 1, 0, 2, 1, 2] },
+    { grid: 1, col: 3, row: 1, type: 'catapult', br: 'macropyre', stats: [0, 2, 1, 0, 2, 0] },
+    { grid: 1, col: 1, row: 1, type: 'aura', br: 'beast', stats: [0, 2, 1, 0, 2, 0] },
+    { grid: 1, col: 2, row: 1, type: 'sniper', br: 'medusa', stats: [0, 1, 2, 1, 2, 0] },
+    { grid: 0, col: 0, row: 1, type: 'magic', br: 'lina', stats: [2, 0, 1, 2, 0, 1] },
+    { grid: 0, col: 3, row: 1, type: 'sniper', br: 'pa_crit', stats: [0, 1, 2, 0, 1, 2] },
+  ],
+  magic_burn: [
+    { grid: 0, col: 0, row: 0, type: 'magic', br: 'zeus', stats: [1, 2, 0, 1, 2, 0] },
+    { grid: 0, col: 3, row: 0, type: 'catapult', br: 'macropyre', stats: [0, 2, 1, 0, 2, 0] },
+    { grid: 0, col: 1, row: 0, type: 'control', br: 'cm_nova', stats: [0, 2, 1, 0, 2, 1] },
+    { grid: 0, col: 2, row: 0, type: 'magic', br: 'lina', stats: [2, 1, 0, 2, 1, 2] },
+    { grid: 0, col: 1, row: 1, type: 'aura', br: 'octarine', stats: [0, 1, 2, 0, 1, 0] },
+    { grid: 0, col: 2, row: 1, type: 'magic', br: 'sandking', stats: [0, 2, 1, 0, 2, 0] },
+    { grid: 1, col: 1, row: 1, type: 'sniper', br: 'troll', stats: [2, 1, 0, 2, 1, 2] },
+    { grid: 1, col: 2, row: 1, type: 'magic', br: 'lina', stats: [2, 1, 0, 2, 1, 2] },
+    { grid: 1, col: 0, row: 1, type: 'catapult', br: 'calldown', stats: [1, 2, 0, 1, 2, 1] },
+    { grid: 1, col: 3, row: 1, type: 'control', br: 'enigma', stats: [0, 2, 1, 0, 2, 0] },
+    { grid: 0, col: 0, row: 1, type: 'aura', br: 'beast', stats: [0, 2, 1, 0, 2, 0] },
+    { grid: 0, col: 3, row: 1, type: 'magic', br: 'zeus', stats: [1, 2, 0, 1, 2, 1] },
+  ],
+  naive_spam: [
+    { grid: 0, col: 0, row: 0, type: 'sniper', br: 'medusa', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 1, row: 0, type: 'sniper', br: 'medusa', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 2, row: 0, type: 'sniper', br: 'troll', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 3, row: 0, type: 'catapult', br: 'calldown', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 0, row: 1, type: 'sniper', br: 'medusa', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 1, row: 1, type: 'catapult', br: 'calldown', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 2, row: 1, type: 'sniper', br: 'troll', stats: [0, 1, 2, 0, 1, 2] },
+    { grid: 0, col: 3, row: 1, type: 'sniper', br: 'medusa', stats: [0, 1, 2, 0, 1, 2] },
+  ],
+};
+
+function runBot(mapId, difficulty, buildName, seed) {
+  const g = Core.newGame({ mapId, mode: 'solo', difficulty, seed });
+  const plan = BUILDS[buildName];
+  const built = [];
+  let maxWeight = 0;
+
+  for (let tick = 0; tick < 30000 && !g.over; tick++) {
+    // 1. Pick relic if offered
+    if (g.relicChoices && g.relicChoices.length) {
+      Core.applyAction(g, 0, { act: 'pick_relic', relicId: g.relicChoices[0] });
+    }
+
+    // 2. Spend gold smartly: build first 4, evolve them, then expand & cap
+    let spent = true;
+    while (spent) {
+      spent = false;
+      const gold = g.players[0].gold;
+      const targetCount = Math.min(plan.length, Math.max(4, Math.floor(g.wave / 2) + 3));
+
+      // Build next tower in plan
+      if (built.length < targetCount) {
+        const bp = plan[built.length];
+        const gDef = B.MAPS[mapId].grids[bp.grid];
+        // На Круге внешние ряды (row=rows-1 для grid 0, row=0 для grid 1) ближе к дороге
+        let row = bp.row;
+        if (mapId === 'circle') {
+          if (bp.grid === 0) row = bp.row === 0 ? gDef.rows - 1 : gDef.rows - 2;
+          else row = bp.row === 1 ? 0 : 1;
+        }
+        if (gold >= B.TOWERS[bp.type].cost) {
+          const r = Core.applyAction(g, 0, { act: 'build', gridIdx: bp.grid, col: bp.col, row, type: bp.type });
+          if (r.ok) {
+            built.push({ id: r.towerId, bp, statPtr: 0 });
+            spent = true;
+            continue;
+          }
+        }
+      }
+
+      // Upgrade / branch existing towers
+      for (const item of built) {
+        const tw = g.towers.find(t => t.id === item.id);
+        if (!tw) continue;
+        if (tw.tier < 3) {
+          if (g.players[0].gold >= Core.upgradeCost(tw, g)) {
+            if (Core.applyAction(g, 0, { act: 'upgrade', id: tw.id }).ok) { spent = true; break; }
+          }
+        } else if (!tw.branchId) {
+          if (g.players[0].gold >= Core.branchCost(tw, g)) {
+            if (Core.applyAction(g, 0, { act: 'branch', id: tw.id, branchId: item.bp.br }).ok) { spent = true; break; }
+          }
+        }
+      }
+      if (spent) continue;
+
+      // Upgrade branch stats according to build priority
+      for (const item of built) {
+        const tw = g.towers.find(t => t.id === item.id);
+        if (!tw || !tw.branchId) continue;
+        if (Core.towerPointsUsed(tw) >= R.MAX_TOWER_POINTS) continue;
+        const stIdx = item.bp.stats[item.statPtr] != null ? item.bp.stats[item.statPtr] : 0;
+        const cost = Core.statCost(tw, stIdx);
+        if (cost > 0 && g.players[0].gold >= cost) {
+          if (Core.applyAction(g, 0, { act: 'stat', id: tw.id, statIdx: stIdx }).ok) {
+            item.statPtr += 1;
+            spent = true;
+            break;
+          }
+        }
+      }
+    }
+
+    Core.step(g, 0.05);
+    const w = Core.creepWeight(g);
+    if (w > maxWeight) maxWeight = w;
   }
-  return g;
+
+  return {
+    won: g.won,
+    wave: g.wave,
+    time: Math.round(g.time),
+    maxWeight,
+    towers: g.towers.length,
+    relics: g.relics.length,
+    goldLeft: Math.floor(g.players[0].gold),
+  };
 }
-const spawnT = {}, leakT = {};
-const t0 = Date.now(), towers = {}, ups = {}, leaksByDay = Array(C.DAYS + 1).fill(0), ends = [];
-for (const sa of styles) for (const sb of styles) {
-  const r = { A: 0, B: 0, d: 0, ko: 0, day: 0, trust: [], coins: [] };
-  for (let k = 1; k <= N; k++) {
-    const g = play(k * 97 + sa.length * 7 + sb.length, sa, sb);
-    const w = g.over.winner; if (w === 0) r.A++; else if (w === 1) r.B++; else r.d++;
-    if (g.over.why.includes('пал')) r.ko++;
-    r.day += g.day; ends.push(g.day);
-    for (const s of g.sides) {
-      r.trust.push(Math.round(s.trust)); r.coins.push(Math.round(s.coins));
-      for (const sh of s.shops) { towers[sh.type] = (towers[sh.type] || 0) + 1; if (sh.up) ups[sh.type + '.' + sh.up] = (ups[sh.type + '.' + sh.up] || 0) + 1; }
-      for (const h of s.history) { leaksByDay[h.day] += h.comp; for (const k in h.spawnT) { spawnT[k] = (spawnT[k] || 0) + h.spawnT[k]; leakT[k] = (leakT[k] || 0) + (h.leakT[k] || 0); } }
+
+for (const diff of B.DIFFICULTY_ORDER) {
+  console.log(`\n=== DIFFICULTY: ${diff.toUpperCase()} ===`);
+  for (const mapId of ['circle', 'eight']) {
+    for (const bName of Object.keys(BUILDS)) {
+      let wins = 0, sumWave = 0, sumPeakW = 0, sumGold = 0;
+      const N = 5;
+      for (let s = 1; s <= N; s++) {
+        const res = runBot(mapId, diff, bName, 1000 * s + 77);
+        if (res.won) wins++;
+        sumWave += res.wave;
+        sumPeakW += res.maxWeight;
+        sumGold += res.goldLeft;
+      }
+      console.log(
+        `  ${mapId.padEnd(6)} | ${bName.padEnd(10)} | wins: ${wins}/${N} | avgWave: ${(sumWave / N).toFixed(1)} | peakW: ${(sumPeakW / N).toFixed(0)}/80 | goldLeft: ${(sumGold / N).toFixed(0)}`
+      );
     }
   }
-  const avg = a => (a.reduce((x, y) => x + y, 0) / a.length).toFixed(0);
-  console.log(`${sa.padEnd(10)} vs ${sb.padEnd(10)} A ${r.A} B ${r.B} ничьих ${r.d} | конец ~${(r.day / N).toFixed(1)} волна, нокаутов ${r.ko} | здоровье ${avg(r.trust)} | золото ${avg(r.coins)}`);
 }
-const tot = Object.values(towers).reduce((a, b) => a + b, 0);
-console.log('\nБашни в конце матчей:', Object.entries(towers).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${C.BAL.shops[k].name} ${(100 * v / tot).toFixed(0)}%`).join(', '));
-console.log('Улучшения:', Object.entries(ups).sort((a, b) => b[1] - a[1]).map(([k, v]) => { const [t, br] = k.split('.'); return `${C.BAL.shops[t].ups[br].name} ${v}`; }).join(', '));
-console.log('Прорывов по волнам (на сторону):', leaksByDay.slice(1).map(v => (v / (styles.length ** 2 * N * 2)).toFixed(1)).join(' '));
-console.log('Прорывается по видам врагов:', Object.keys(spawnT).map(k => `${C.BAL.buyers[k].name} ${Math.round(100 * (leakT[k] || 0) / spawnT[k])}%`).join(', '));
-console.log(`\n${((Date.now() - t0) / 1000).toFixed(0)} с`);

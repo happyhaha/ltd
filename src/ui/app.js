@@ -1,6 +1,6 @@
-// UI и игровой цикл новой кооп TD:
-// стартовое меню с выбором карты и 4-значным кодом, постройка, 2 базовых апгрейда,
-// выбор 1 из 3 веток Доты, глубокая прокачка статов, продажа за 70% и кнопка +50 Другу.
+// UI и игровой цикл кооп/соло TD:
+// 30-волновая кампания + Овертайм, 3 сложности, капы прокачки башен (Ур.5 / 6 очков),
+// выбор реликвий 1 из 3 после боссов, бонус золота за раннюю волну и PeerJS кооп.
 (function () {
   'use strict';
   const C = Core, B = C.BAL, R = B.RULES;
@@ -14,11 +14,12 @@
 
   let g = null;
   let myPlayer = 0; // 0 = host/solo, 1 = guest
-  let selCell = null; // { col, row }
+  let selCell = null;
   let selTowerId = null;
   let sellConfirmId = null;
   let speed = 1;
   let menuMap = 'circle';
+  let menuDiff = 'normal';
   let menuLimit = R.CREEP_LIMIT;
   let hostingCode = null;
   let lastTs = 0;
@@ -26,15 +27,18 @@
   let panelSyncAcc = 0;
   let toastTimer = null;
   let overShown = false;
+  let relicModalKey = '';
   let lastSentEvId = 0;
   let hudCache = {};
   let lastPanelKey = '';
   let lastCountdownSec = -1;
+  let lastEarlyBonus = -1;
 
   const EL = {
     hWave: $('hWave'),
     hTimer: $('hTimer'),
     hRoom: $('hRoom'),
+    hRelics: $('hRelics'),
     hLimitLbl: $('hLimitLbl'),
     hLimitFill: $('hLimitFill'),
     hMyGoldVal: $('hMyGoldVal'),
@@ -60,7 +64,7 @@
     el.textContent = msg;
     el.className = 'on' + (red ? ' red' : '');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.className = ''; }, ms || 1500);
+    toastTimer = setTimeout(() => { el.className = ''; }, ms || 1600);
   }
 
   function playSfx(kind, ev) {
@@ -80,25 +84,32 @@
     lastSentEvId = g.evSeq || 0;
   }
 
-  // ---------- Рекорды в localStorage ----------
-  const recKey = (mapId, mode) => `cooptd_best_${mode}_${mapId}`;
-  function getBest(mapId, mode) {
+  // ---------- Рекорды и победы в localStorage ----------
+  const recKey = (mapId, mode, diff) => `cooptd_v2_${mode}_${mapId}_${diff || 'normal'}`;
+  function getBest(mapId, mode, diff) {
     try {
-      return JSON.parse(localStorage.getItem(recKey(mapId, mode))) || { wave: 0, time: 0 };
-    } catch (e) { return { wave: 0, time: 0 }; }
+      return JSON.parse(localStorage.getItem(recKey(mapId, mode, diff))) || { wave: 0, time: 0, won: false };
+    } catch (e) { return { wave: 0, time: 0, won: false }; }
   }
-  function saveBest(mapId, mode, wave, time) {
-    const prev = getBest(mapId, mode);
-    const isNew = wave > prev.wave || (wave === prev.wave && time > prev.time);
+  function saveBest(mapId, mode, diff, wave, time, won) {
+    const prev = getBest(mapId, mode, diff);
+    const nextWon = !!(prev.won || won);
+    const isNew = wave > prev.wave || (won && !prev.won) || (wave === prev.wave && time > prev.time);
+    const best = {
+      wave: Math.max(prev.wave, wave),
+      time: wave > prev.wave ? Math.floor(time) : (wave === prev.wave ? Math.max(prev.time, Math.floor(time)) : prev.time),
+      won: nextWon,
+    };
     if (isNew) {
-      try { localStorage.setItem(recKey(mapId, mode), JSON.stringify({ wave, time: Math.floor(time) })); } catch (e) {}
+      try { localStorage.setItem(recKey(mapId, mode, diff), JSON.stringify(best)); } catch (e) {}
     }
-    return { isNew, best: isNew ? { wave, time: Math.floor(time) } : prev };
+    return { isNew, best };
   }
 
-  // ---------- Команды игрока (локально или через PeerJS хосту) ----------
+  // ---------- Команды игрока ----------
   function sendAction(act) {
-    if (!g || g.over) return;
+    if (!g) return;
+    if (g.over && act.act !== 'overtime') return;
     if (typeof SFX !== 'undefined') SFX.unlock();
     if (g.mode === 'coop' && myPlayer === 1) {
       if (!MP.sendCmd(act)) toast('Нет связи с хостом', true);
@@ -109,23 +120,38 @@
     if (!res.ok) {
       if (res.err === 'no_gold') toast('Недостаточно золота', true);
       else if (res.err === 'need_tier_3') toast('Сначала улучши до 3 уровня', true);
+      else if (res.err === 'max_stat') toast('Стат уже на максимуме (Ур.5)', true);
+      else if (res.err === 'max_points') toast(`Лимит очков башни (${R.MAX_TOWER_POINTS}/${R.MAX_TOWER_POINTS})`, true);
+      else if (res.err === 'final_wave') toast('Финальная волна уже идёт!');
+      else if (res.err === 'pick_relic_first') toast('Сначала выбери реликвию');
       return;
     }
     if (act.act === 'build') { selTowerId = null; selCell = null; sellConfirmId = null; }
     else if (act.act === 'sell') { selTowerId = null; sellConfirmId = null; toast(`Продано: +${res.refund}g`); }
     else if (act.act === 'share') toast(`Передано другу: +${res.amount}g`);
     else if (act.act === 'upgrade') toast(`Башня улучшена до Ур.${res.tier}`);
-    else if (act.act === 'branch') {
+    else if (act.act === 'next_wave') {
+      toast(res.bonus > 0 ? `Волна ${res.wave}! Бонус +${res.bonus}g` : `Волна ${res.wave}!`);
+    } else if (act.act === 'pick_relic') {
+      const rel = B.RELIC_MAP[res.relicId];
+      relicModalKey = '';
+      closeSheet();
+      if (rel) toast(`Реликвия: ${rel.name}`);
+    } else if (act.act === 'overtime') {
+      overShown = false;
+      closeSheet();
+      toast('Овертайм! Выживай на рекорд');
+    } else if (act.act === 'branch') {
       const tw = g.towers.find(t => t.id === act.id);
       const br = tw && C.getBranchDef(tw.type, act.branchId);
       if (br) toast(`Спелл: ${br.name}`);
     }
     sendHostSnap();
-    renderPanel(false);
+    renderPanel(true);
     renderHUD();
   }
 
-  // ---------- HUD (без лишних DOM-записей и без innerHTML) ----------
+  // ---------- HUD ----------
   function renderHUD() {
     if (!g) return;
     const pMe = g.players[myPlayer] || { gold: 0, kills: 0 };
@@ -135,9 +161,14 @@
     const pct = Math.min(100, (w / limit) * 100);
     const pctRound = Math.round(pct * 2) / 2;
 
-    if (hudCache.wave !== g.wave) {
-      hudCache.wave = g.wave;
-      EL.hWave.textContent = g.wave > 0 ? `Волна ${g.wave}` : 'Старт';
+    const waveLbl = g.wave === 0
+      ? 'Старт'
+      : g.overtime
+        ? `Овертайм ${g.wave}`
+        : `Волна ${g.wave}/${R.MAX_CAMPAIGN_WAVE}`;
+    if (hudCache.waveLbl !== waveLbl) {
+      hudCache.waveLbl = waveLbl;
+      EL.hWave.textContent = waveLbl;
     }
 
     const timerSec = Math.max(0, Math.floor(g.time));
@@ -154,6 +185,17 @@
         EL.hRoom.textContent = 'Код ' + roomCode;
       } else {
         EL.hRoom.hidden = true;
+      }
+    }
+
+    const relCnt = (g.relics && g.relics.length) || 0;
+    if (hudCache.relCnt !== relCnt) {
+      hudCache.relCnt = relCnt;
+      if (relCnt > 0) {
+        EL.hRelics.hidden = false;
+        EL.hRelics.textContent = `✦ ${relCnt}`;
+      } else {
+        EL.hRelics.hidden = true;
       }
     }
 
@@ -193,25 +235,34 @@
     }
 
     const dur = g.wave === 0 ? R.GRACE_TIME : R.WAVE_INTERVAL;
-    const barStep = Math.round(Math.max(0, Math.min(1, g.waveTimer / dur)) * 200);
+    const barStep = (g.wave >= R.MAX_CAMPAIGN_WAVE && !g.overtime)
+      ? 0
+      : Math.round(Math.max(0, Math.min(1, g.waveTimer / dur)) * 200);
     if (hudCache.barStep !== barStep) {
       hudCache.barStep = barStep;
       EL.waveBar.style.transform = `scaleX(${barStep / 200})`;
     }
   }
 
-  // ---------- Нижняя пергаментная панель (пересборка только при реальном изменении) ----------
+  // ---------- Нижняя пергаментная панель ----------
   function computePanelKey(pMe, selTower, hasEmptySel) {
     const shareOk = pMe.gold >= R.SHARE_AMOUNT ? 1 : 0;
-    const base = `${Render.isAtlasReady() ? 1 : 0}:${g.mode}:${myPlayer}:${speed}:${g.nextWaveKind}:${shareOk}`;
+    const nw = g.nextWaveInfo || {};
+    const canEarly = (g.wave < R.MAX_CAMPAIGN_WAVE || g.overtime) && g.waveTimer > 0.5 ? 1 : 0;
+    const relStr = (g.relics || []).join(',');
+    const base = `${Render.isAtlasReady() ? 1 : 0}:${g.mode}:${myPlayer}:${speed}:${g.wave}:${g.overtime ? 1 : 0}:${nw.label || ''}:${shareOk}:${canEarly}:${relStr}`;
     if (selTower) {
       let afford = '';
       if (selTower.tier < 3) {
-        afford = pMe.gold >= C.upgradeCost(selTower) ? '1' : '0';
+        afford = pMe.gold >= C.upgradeCost(selTower, g) ? '1' : '0';
       } else if (!selTower.branchId) {
-        afford = pMe.gold >= C.branchCost(selTower) ? '1' : '0';
+        afford = pMe.gold >= C.branchCost(selTower, g) ? '1' : '0';
       } else {
-        afford = [0, 1, 2].map(i => (pMe.gold >= C.statCost(selTower, i) ? '1' : '0')).join('');
+        afford = [0, 1, 2].map(i => {
+          const chk = C.canUpgradeStat(selTower, i);
+          if (!chk.ok) return 'M';
+          return pMe.gold >= C.statCost(selTower, i) ? '1' : '0';
+        }).join('');
       }
       return `${base}|T:${selTower.id}:${selTower.tier}:${selTower.branchId || ''}:${selTower.stats.join(',')}:${sellConfirmId === selTower.id ? 1 : 0}:${afford}`;
     }
@@ -227,25 +278,39 @@
     const selGridIdx = selCell && selCell.gridIdx != null ? selCell.gridIdx : myPlayer;
     const hasEmptySel = !!(selCell && !C.towerAt(g, selGridIdx, selCell.col, selCell.row));
     const countdownSec = Math.max(0, Math.ceil(g.waveTimer));
+    const earlyBonus = C.earlyWaveBonus(g);
     const key = computePanelKey(pMe, selTower, hasEmptySel);
 
     if (!force && key === lastPanelKey) {
       if (countdownSec !== lastCountdownSec) {
         lastCountdownSec = countdownSec;
         const wm = $('wmCountdown');
-        if (wm) wm.textContent = `через ${countdownSec} с`;
+        if (wm) {
+          wm.textContent = (g.wave >= R.MAX_CAMPAIGN_WAVE && !g.overtime) ? 'ФИНАЛ' : `через ${countdownSec} с`;
+        }
+      }
+      if (earlyBonus !== lastEarlyBonus) {
+        lastEarlyBonus = earlyBonus;
+        const nb = $('bNextNow');
+        if (nb) nb.textContent = earlyBonus > 0 ? `Волна + (+${earlyBonus}g)` : 'Волна +';
       }
       return;
     }
     lastPanelKey = key;
     lastCountdownSec = countdownSec;
+    lastEarlyBonus = earlyBonus;
 
-    const nextDef = B.CREEPS[g.nextWaveKind] || B.CREEPS.normal;
+    const nw = g.nextWaveInfo || {
+      label: (B.CREEPS[g.nextWaveKind] || B.CREEPS.normal).name,
+      badge: (B.CREEPS[g.nextWaveKind] || B.CREEPS.normal).badge,
+      pillCls: (B.CREEPS[g.nextWaveKind] || B.CREEPS.normal).pillCls,
+    };
+    const isFinalWait = g.wave >= R.MAX_CAMPAIGN_WAVE && !g.overtime;
     const waveStrip = `
       <div class="wave-mini">
-        <span class="ab ${nextDef.pillCls}">${nextDef.name}</span>
-        <b>${nextDef.badge}</b>
-        <span class="wm-r" id="wmCountdown">через ${countdownSec} с</span>
+        <span class="ab ${nw.pillCls || ''}">${nw.label}</span>
+        <b>${nw.badge}</b>
+        <span class="wm-r" id="wmCountdown">${isFinalWait ? 'ФИНАЛ' : `через ${countdownSec} с`}</span>
       </div>
     `;
 
@@ -254,13 +319,13 @@
       const td = B.TOWERS[selTower.type];
       const br = C.getBranchDef(selTower.type, selTower.branchId);
       const thumb = Render.towerThumb(selTower.type);
-      const refund = C.sellValue(selTower);
+      const refund = C.sellValue(selTower, g);
       const confirmSell = sellConfirmId === selTower.id;
 
       let controlsHtml = '';
       if (selTower.tier < 3) {
-        const upCost = C.upgradeCost(selTower);
-        const st = C.getTowerStats(selTower, g.towers, g.mapId);
+        const upCost = C.upgradeCost(selTower, g);
+        const st = C.getTowerStats(selTower, g.towers, g.mapId, g);
         const infoTxt = selTower.type === 'aura'
           ? `Ур.${selTower.tier}/3 · Аура +${Math.round(st.dmgAura * 100)}% урон / +${Math.round(st.spdAura * 100)}% скор.`
           : `Ур.${selTower.tier}/3 · Урон ${Math.round(st.dmg)} · Дальн. ${Math.round(st.range)}`;
@@ -279,7 +344,7 @@
           </div>
         `;
       } else if (!br) {
-        const brCost = C.branchCost(selTower);
+        const brCost = C.branchCost(selTower, g);
         controlsHtml = `
           <div class="sel-head">
             ${thumb ? `<img src="${thumb}" alt="">` : ''}
@@ -297,21 +362,36 @@
           </div>
         `;
       } else {
+        const pts = C.towerPointsUsed(selTower);
+        const ptsFull = pts >= R.MAX_TOWER_POINTS;
         controlsHtml = `
           <div class="sel-head">
             ${thumb ? `<img src="${thumb}" alt="">` : ''}
-            <div class="tx"><b>${br.name}</b><small>${br.desc}</small></div>
+            <div class="tx">
+              <b>${br.name}<span class="pts-pill ${ptsFull ? 'full' : ''}">${ptsFull ? 'MAX' : `${pts}/${R.MAX_TOWER_POINTS}`}</span></b>
+              <small>${br.desc}</small>
+            </div>
             <button type="button" class="sel-sell ${confirmSell ? 'danger' : ''}" id="bSell">${confirmSell ? 'Точно?' : `+${refund}g`}</button>
             <button type="button" class="sel-x" id="bCloseSel" aria-label="Закрыть">×</button>
           </div>
           <div class="sel-grid">
             ${br.stats.map((sd, idx) => {
               const lv = (selTower.stats && selTower.stats[idx]) || 1;
+              const chk = C.canUpgradeStat(selTower, idx);
               const cost = C.statCost(selTower, idx);
+              if (!chk.ok) {
+                const capLbl = chk.reason === 'max_stat' ? `Ур.${lv} · MAX` : `Ур.${lv} · Лимит`;
+                return `
+                  <button type="button" class="sel-up maxed" data-st="${idx}" disabled>
+                    <span>${sd.label}</span>
+                    <span class="up-c">${capLbl}</span>
+                  </button>
+                `;
+              }
               return `
                 <button type="button" class="sel-up" data-st="${idx}" ${pMe.gold < cost ? 'disabled' : ''}>
                   <span>${sd.label} ${sd.delta}</span>
-                  <span class="up-c">Ур.${lv} · ${ICO.coin}${cost}</span>
+                  <span class="up-c">Ур.${lv}/${R.MAX_STAT_LV} · ${ICO.coin}${cost}</span>
                 </button>
               `;
             }).join('')}
@@ -342,10 +422,13 @@
       ? `<button type="button" class="go" id="bShare" ${pMe.gold < R.SHARE_AMOUNT ? 'disabled' : ''}>${ICO.coin}+${R.SHARE_AMOUNT} Другу</button>`
       : `<button type="button" class="go" id="bSpeed">Скорость: ${speed}×</button>`;
 
+    const nextDisabled = isFinalWait || g.waveTimer <= 0.5 || (g.mode === 'coop' && myPlayer === 1);
+    const nextLbl = earlyBonus > 0 ? `Волна + (+${earlyBonus}g)` : 'Волна +';
+
     const actionsRow = `
       <div class="dock-actions">
         <button type="button" class="dact" id="bResetSel" aria-pressed="${!(selTower || selCell)}">${selTower || selCell ? 'Сброс' : 'Башни'}</button>
-        <button type="button" class="dact" id="bNextNow">Волна +</button>
+        <button type="button" class="dact" id="bNextNow" ${nextDisabled ? 'disabled' : ''}>${nextLbl}</button>
         ${thirdBtn}
       </div>
     `;
@@ -394,19 +477,72 @@
     if (nextBtn) {
       nextBtn.addEventListener('click', () => {
         if (g.mode === 'coop' && myPlayer === 1) { toast('Волну ускоряет хост'); return; }
-        g.waveTimer = 0.05;
-        toast('Вызываем следующую волну!');
+        sendAction({ act: 'next_wave' });
       });
     }
   }
 
-  // ---------- Модалки: Меню, Ожидание друга, Конец игры ----------
+  // ---------- Модалки: Меню, Реликвии, Победа, Проигрыш ----------
   function showSheet(html) {
     EL.sheet.innerHTML = html;
     EL.ov.classList.add('on');
   }
   function closeSheet() {
     EL.ov.classList.remove('on');
+  }
+
+  function renderRelicTags(relicIds) {
+    if (!relicIds || !relicIds.length) return '';
+    return `<div class="relic-tags">${relicIds.map(id => {
+      const r = B.RELIC_MAP[id];
+      return r ? `<span class="relic-tag">✦ ${r.short}</span>` : '';
+    }).join('')}</div>`;
+  }
+
+  function showRelicDraft() {
+    if (!g || !g.relicChoices || !g.relicChoices.length) return;
+    const key = g.relicChoices.join(',');
+    if (key === relicModalKey && EL.ov.classList.contains('on')) return;
+    relicModalKey = key;
+    showSheet(`
+      <span class="rec-badge">Босс повержен!</span>
+      <h2>Выбери реликвию</h2>
+      <p class="lead">Действует до конца забега на все башни${g.mode === 'coop' ? ' обоих игроков' : ''}.</p>
+      <div class="relic-list">
+        ${g.relicChoices.map(id => {
+          const r = B.RELIC_MAP[id];
+          if (!r) return '';
+          return `
+            <button type="button" class="relic-card" data-pick-relic="${r.id}">
+              <b>✦ ${r.name}</b>
+              <small>${r.desc}</small>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `);
+    EL.sheet.querySelectorAll('[data-pick-relic]').forEach(btn => {
+      btn.addEventListener('click', () => sendAction({ act: 'pick_relic', relicId: btn.dataset.pickRelic }));
+    });
+  }
+
+  function showActiveRelics() {
+    if (!g || !g.relics || !g.relics.length) return;
+    showSheet(`
+      <h2>Реликвии забега</h2>
+      <p class="lead">Собрано: ${g.relics.length} из 5 · Сложность: <b>${C.getDifficulty(g).name}</b></p>
+      <div class="relic-list">
+        ${g.relics.map(id => {
+          const r = B.RELIC_MAP[id];
+          if (!r) return '';
+          return `<div class="relic-card"><b>✦ ${r.name}</b><small>${r.desc}</small></div>`;
+        }).join('')}
+      </div>
+      <div class="stack" style="margin-top:12px">
+        <button type="button" class="go full" id="bRelClose">Продолжить</button>
+      </div>
+    `);
+    $('bRelClose').addEventListener('click', () => closeSheet());
   }
 
   function syncMenuLimitUi(val, updateInput) {
@@ -423,17 +559,24 @@
   }
 
   function showMenu() {
-    const bestCircle = getBest('circle', 'solo');
-    const bestEight = getBest('eight', 'solo');
+    const dDef = B.DIFFICULTIES[menuDiff] || B.DIFFICULTIES.normal;
+    const bestCircle = getBest('circle', 'solo', menuDiff);
+    const bestEight = getBest('eight', 'solo', menuDiff);
+    const fmtRec = r => r.won ? `★ В.${r.wave}` : `В.${r.wave}`;
     showSheet(`
       <h2>Зелёная Оборона</h2>
-      <p class="lead">Один бесконечный раунд на двоих. Не дай крипам заполнить лимит <b id="mLimLead">${menuLimit}</b>!</p>
-      <div style="font-size:12px;font-weight:700;margin-bottom:2px">Выбери карту:</div>
+      <p class="lead">30 волн, 3 босса и реликвии. Не дай крипам пробить лимит <b id="mLimLead">${menuLimit}</b>!</p>
+      <div style="font-size:12px;font-weight:700;margin-bottom:2px">Карта:</div>
       <div class="bstyles">
         <button type="button" data-mm="circle" aria-pressed="${menuMap === 'circle'}">Общий круг</button>
         <button type="button" data-mm="eight" aria-pressed="${menuMap === 'eight'}">Восьмёрка</button>
       </div>
-      <div style="font-size:12px;font-weight:700;margin-top:8px;margin-bottom:2px">Лимит крипов (20–500):</div>
+      <div style="font-size:12px;font-weight:700;margin-top:6px">Сложность:</div>
+      <div class="diff-grid">
+        ${B.DIFFICULTY_ORDER.map(id => `<button type="button" data-md="${id}" aria-pressed="${menuDiff === id}">${B.DIFFICULTIES[id].short}</button>`).join('')}
+      </div>
+      <div class="diff-hint">${dDef.desc}</div>
+      <div style="font-size:12px;font-weight:700;margin-top:4px;margin-bottom:2px">Лимит крипов (20–500):</div>
       <div class="limit-row">
         <div class="limit-presets">
           ${[40, 60, 80, 120].map(v => `<button type="button" data-ml="${v}" aria-pressed="${menuLimit === v}">${v}</button>`).join('')}
@@ -441,7 +584,8 @@
         <input class="limit-inp" id="mLimitInp" type="number" inputmode="numeric" min="20" max="500" value="${menuLimit}" aria-label="Лимит крипов" />
       </div>
       <div class="stack">
-        <button type="button" class="go full" id="mSolo">Соло / Тест (${B.MAPS[menuMap].short})</button>
+        ${(g && !g.over && (g.wave > 0 || MP.isConnected())) ? '<button type="button" class="btn alt full" id="mResume">Вернуться в игру</button>' : ''}
+        <button type="button" class="go full" id="mSolo">Соло (${B.MAPS[menuMap].short} · ${dDef.short})</button>
         <button type="button" class="btn full" id="mHost">Играть с другом (создать код)</button>
         <div class="row-gap">
           <input class="code-inp" id="mJoinInp" type="text" inputmode="numeric" maxlength="4" placeholder="Код друга" />
@@ -449,11 +593,16 @@
         </div>
       </div>
       <p style="font-size:12px;color:var(--soft);margin:10px 0 0;text-align:center">
-        Рекорды соло: Круг — В.${bestCircle.wave} · Восьмёрка — В.${bestEight.wave}
+        Рекорды (${dDef.short}): Круг ${fmtRec(bestCircle)} · 8-ка ${fmtRec(bestEight)}
       </p>
     `);
+    const resBtn = $('mResume');
+    if (resBtn) resBtn.addEventListener('click', () => closeSheet());
     EL.sheet.querySelectorAll('[data-mm]').forEach(b => {
       b.addEventListener('click', () => { menuMap = b.dataset.mm; showMenu(); });
+    });
+    EL.sheet.querySelectorAll('[data-md]').forEach(b => {
+      b.addEventListener('click', () => { menuDiff = b.dataset.md; showMenu(); });
     });
     EL.sheet.querySelectorAll('[data-ml]').forEach(b => {
       b.addEventListener('click', () => syncMenuLimitUi(b.dataset.ml, true));
@@ -476,13 +625,13 @@
     $('mSolo').addEventListener('click', () => {
       const lim = readChosenLimit();
       MP.leave();
-      startNewGame('solo', menuMap, 0, Math.floor(Math.random() * 900000) + 1, lim);
+      startNewGame('solo', menuMap, 0, Math.floor(Math.random() * 900000) + 1, lim, menuDiff);
       closeSheet();
     });
     $('mHost').addEventListener('click', () => {
       const lim = readChosenLimit();
-      hostingCode = MP.hostRoom(menuMap, null, lim);
-      showHostWaiting(hostingCode, menuMap, lim);
+      hostingCode = MP.hostRoom(menuMap, null, lim, menuDiff);
+      showHostWaiting(hostingCode, menuMap, lim, menuDiff);
     });
     $('mJoin').addEventListener('click', () => {
       const code = ($('mJoinInp').value || '').replace(/\D/g, '').slice(0, 4);
@@ -492,11 +641,12 @@
     });
   }
 
-  function showHostWaiting(code, mapId, limit) {
+  function showHostWaiting(code, mapId, limit, diffId) {
     const lim = C.clampCreepLimit(limit != null ? limit : menuLimit);
+    const dDef = B.DIFFICULTIES[diffId || menuDiff] || B.DIFFICULTIES.normal;
     showSheet(`
       <h2>Комната создана</h2>
-      <p class="lead">Карта: <b>${B.MAPS[mapId].name}</b> · Лимит: <b>${lim}</b>. Отправь этот код напарнику — игра начнётся сразу после входа.</p>
+      <p class="lead">Карта: <b>${B.MAPS[mapId].name}</b> · <b>${dDef.name}</b> · Лимит: <b>${lim}</b>. Отправь код напарнику.</p>
       <div class="code-box">
         <div style="font-size:12px;color:var(--soft)">4 цифры для подключения</div>
         <div class="code-big">${code}</div>
@@ -528,59 +678,72 @@
     $('jCancel').addEventListener('click', () => { MP.leave(); showMenu(); });
   }
 
-  function showGameOver() {
+  function showEndModal() {
     if (overShown) return;
     overShown = true;
     const lim = g.creepLimit || R.CREEP_LIMIT;
-    const rec = saveBest(g.mapId, g.mode, g.wave, g.time);
+    const isWin = g.overReason === 'victory';
+    const dDef = C.getDifficulty(g);
+    const rec = saveBest(g.mapId, g.mode, g.difficulty, g.wave, g.time, isWin);
+    const canAct = g.mode === 'solo' || myPlayer === 0;
     showSheet(`
-      ${rec.isNew ? '<span class="rec-badge">Новый рекорд!</span>' : ''}
-      <h2>Лимит пробит!</h2>
-      <p class="lead">Крипы заполнили карту (${lim}). Отличный забег!</p>
+      ${isWin ? '<span class="rec-badge win">Кампания пройдена!</span>' : (rec.isNew ? '<span class="rec-badge">Новый рекорд!</span>' : '')}
+      <h2>${isWin ? 'Победа! 30/30' : 'Лимит пробит!'}</h2>
+      <p class="lead">${isWin
+        ? `Древний Титан повержен на сложности «${dDef.name}»! Можно завершить или пойти в Овертайм на рекорд.`
+        : `Крипы заполнили карту (${lim}) · Сложность: ${dDef.name}.`}</p>
       <div class="stack">
-        <div class="stat-card"><span>Волна</span><b>${g.wave}</b></div>
+        <div class="stat-card"><span>Волна</span><b>${g.overtime ? `Овертайм ${g.wave}` : `${g.wave} / ${R.MAX_CAMPAIGN_WAVE}`}</b></div>
         <div class="stat-card"><span>Время</span><b>${fmtTime(g.time)}</b></div>
         <div class="stat-card"><span>Убийств (Ты)</span><b>${g.players[myPlayer].kills}</b></div>
         ${g.mode === 'coop' ? `<div class="stat-card"><span>Убийств (Друг)</span><b>${g.players[1 - myPlayer].kills}</b></div>` : ''}
-        <div class="stat-card"><span>Лучший результат</span><b>Волна ${rec.best.wave} · ${fmtTime(rec.best.time)}</b></div>
+        <div class="stat-card"><span>Лучший (${dDef.short})</span><b>${rec.best.won ? '★ ' : ''}Волна ${rec.best.wave} · ${fmtTime(rec.best.time)}</b></div>
       </div>
+      ${renderRelicTags(g.relics)}
       <div class="stack" style="margin-top:12px">
-        ${(g.mode === 'solo' || myPlayer === 0) ? `<button type="button" class="go full" id="goAgain">Сыграть ещё</button>` : `<p class="lead" style="text-align:center;margin:0">Ожидаем перезапуска от хоста...</p>`}
+        ${isWin && canAct ? '<button type="button" class="go full" id="goOvertime">Овертайм (волна 31+)</button>' : ''}
+        ${canAct ? `<button type="button" class="${isWin ? 'btn' : 'go'} full" id="goAgain">Сыграть ещё</button>` : '<p class="lead" style="text-align:center;margin:0">Ожидаем решения хоста...</p>'}
         <button type="button" class="btn alt full" id="goMenu">В меню</button>
       </div>
     `);
+    const otBtn = $('goOvertime');
+    if (otBtn) {
+      otBtn.addEventListener('click', () => sendAction({ act: 'overtime' }));
+    }
     const again = $('goAgain');
     if (again) {
       again.addEventListener('click', () => {
         const seed = Math.floor(Math.random() * 900000) + 1;
-        if (g.mode === 'coop') MP.sendRestart(g.mapId, seed, lim);
-        startNewGame(g.mode, g.mapId, myPlayer, seed, lim);
+        if (g.mode === 'coop') MP.sendRestart(g.mapId, seed, lim, g.difficulty);
+        startNewGame(g.mode, g.mapId, myPlayer, seed, lim, g.difficulty);
         closeSheet();
       });
     }
     $('goMenu').addEventListener('click', () => { MP.leave(); showMenu(); });
   }
 
-  function startNewGame(mode, mapId, playerIdx, seed, creepLimit) {
+  function startNewGame(mode, mapId, playerIdx, seed, creepLimit, difficulty) {
     myPlayer = playerIdx;
     selCell = null;
     selTowerId = null;
     sellConfirmId = null;
     overShown = false;
+    relicModalKey = '';
     speed = 1;
     lastSentEvId = 0;
     hudCache = {};
     lastPanelKey = '';
     lastCountdownSec = -1;
+    lastEarlyBonus = -1;
     Render.clearVfx();
-    g = C.newGame({ mode, mapId, seed, creepLimit });
+    g = C.newGame({ mode, mapId, seed, creepLimit, difficulty: difficulty || menuDiff });
     renderHUD();
     renderPanel(true);
   }
 
   // ---------- Ввод по полю ----------
   EL.cv.addEventListener('pointerdown', e => {
-    if (!g || g.over) return;
+    if (!g || g.over || (g.relicChoices && g.relicChoices.length)) return;
     if (typeof SFX !== 'undefined') SFX.unlock();
     const rect = EL.cv.getBoundingClientRect();
     const cell = Render.screenToCell(e.clientX - rect.left, e.clientY - rect.top, g.mapId, myPlayer, g.mode);
@@ -617,31 +780,51 @@
     syncMute();
   });
   EL.bMenu.addEventListener('click', () => showMenu());
+  if (EL.hRelics) EL.hRelics.addEventListener('click', () => showActiveRelics());
 
   // ---------- Инициализация PeerJS ----------
   MP.init({
-    onHostReady(code, mapId, limit) { showHostWaiting(code, mapId, limit); },
+    onHostReady(code, mapId, limit, diffId) { showHostWaiting(code, mapId, limit, diffId); },
     onStart(cfg) {
       closeSheet();
-      startNewGame('coop', cfg.mapId, cfg.role === 'guest' ? 1 : 0, cfg.seed, cfg.creepLimit);
-      toast(`Напарник в игре! Карта: ${B.MAPS[cfg.mapId].name}`);
+      startNewGame('coop', cfg.mapId, cfg.role === 'guest' ? 1 : 0, cfg.seed, cfg.creepLimit, cfg.difficulty);
+      toast(`Напарник в игре! ${B.MAPS[cfg.mapId].name}`);
     },
     onGuestCmd(act) {
       if (!g || g.mode !== 'coop' || myPlayer !== 0) return;
       const res = C.applyAction(g, 1, act);
       if (res.ok && act.act === 'share') toast(`Друг прислал +${res.amount}g!`);
+      if (res.ok && act.act === 'pick_relic') {
+        const rel = B.RELIC_MAP[res.relicId];
+        relicModalKey = '';
+        closeSheet();
+        if (rel) toast(`Напарник выбрал: ${rel.name}`);
+      }
       if (res.ok) sendHostSnap();
       renderHUD();
-      renderPanel(false);
+      renderPanel(true);
     },
     onSnap(snap) {
       if (!g || myPlayer !== 1) return;
+      const wasOver = g.over;
+      const hadChoices = !!(g.relicChoices && g.relicChoices.length);
       C.applySnapshot(g, snap);
-      if (g.over) showGameOver();
+      if (wasOver && !g.over && g.overtime) {
+        overShown = false;
+        closeSheet();
+        toast('Хост запустил Овертайм!');
+      } else if (g.over) {
+        showEndModal();
+      } else if (g.relicChoices && g.relicChoices.length) {
+        showRelicDraft();
+      } else if (hadChoices && !g.relicChoices) {
+        relicModalKey = '';
+        closeSheet();
+      }
     },
-    onRestart(mapId, seed, limit) {
+    onRestart(mapId, seed, limit, diffId) {
       closeSheet();
-      startNewGame('coop', mapId, 1, seed, limit);
+      startNewGame('coop', mapId, 1, seed, limit, diffId);
     },
     onStatus(st) {
       if (st === 'disconnected') toast('Напарник отключился...', true, 3000);
@@ -664,7 +847,10 @@
         C.step(g, simDt);
         if (g.over) {
           sendHostSnap();
-          showGameOver();
+          showEndModal();
+        } else if (g.relicChoices && g.relicChoices.length) {
+          sendHostSnap();
+          showRelicDraft();
         } else if (g.mode === 'coop') {
           snapAcc += dt;
           if (snapAcc >= 0.07) {
@@ -693,7 +879,7 @@
   // ---------- Старт ----------
   Render.init(EL.cv, () => { if (g) renderPanel(false); });
   syncMute();
-  startNewGame('solo', 'circle', 0, 12345, menuLimit);
+  startNewGame('solo', 'circle', 0, 12345, menuLimit, menuDiff);
 
   const hashMatch = location.hash.match(/^#r-(\d{4})$/);
   if (hashMatch) {

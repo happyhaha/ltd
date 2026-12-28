@@ -332,9 +332,11 @@ const Render = (function () {
       const gx = x + s * 0.33, gy = y - s * 0.31, gr = Math.max(3.8, s * 0.11);
       poly([[gx, gy - gr], [gx + gr * 0.85, gy], [gx, gy + gr], [gx - gr * 0.85, gy]], br.ring, '#2b2118', 1.1);
       ell(gx - gr * 0.15, gy - gr * 0.2, Math.max(1, gr * 0.24), Math.max(1, gr * 0.2), br.hi);
-      const totalLv = (tw.stats[0] || 1) + (tw.stats[1] || 1) + (tw.stats[2] || 1) - 3;
-      if (totalLv >= 3) {
-        drawStar(x - s * 0.33, y - s * 0.31, Math.max(4.8, s * 0.14), '#fff3a8', '#5c3d06', 1.0);
+      const totalLv = C.towerPointsUsed ? C.towerPointsUsed(tw) : ((tw.stats[0] || 1) + (tw.stats[1] || 1) + (tw.stats[2] || 1) - 3);
+      if (totalLv >= B.RULES.MAX_TOWER_POINTS) {
+        drawStar(x - s * 0.33, y - s * 0.31, Math.max(5.4, s * 0.16), '#ffe052', '#5c3d06', 1.1);
+      } else if (totalLv >= 3) {
+        drawStar(x - s * 0.33, y - s * 0.31, Math.max(4.4, s * 0.13), '#fff3a8', '#5c3d06', 0.9);
       }
     } else if (tw.tier >= 2) {
       // Точки базового уровня 1..3
@@ -344,7 +346,7 @@ const Render = (function () {
     }
   }
 
-  // ---------- 10 живых крипов-персонажей (из drawBuyer ранней версии LTD) ----------
+  // ---------- Живые крипы и уникальные боссы ----------
   function drawGoblinChar(x, y, r, c, dk, lwOut, lwThin, goldVar) {
     ell(x - r * 0.38, y + r * 0.58, r * 0.22, r * 0.25, '#46372a', dk, lwThin);
     ell(x + r * 0.38, y + r * 0.58, r * 0.22, r * 0.25, '#46372a', dk, lwThin);
@@ -371,18 +373,22 @@ const Render = (function () {
       poly([[x - r * 0.5, y + r * 0.46], [x + r * 0.5, y + r * 0.46], [x, y + r * 1.32]], shade(col, 0.18), dk, lwOut);
       ell(x - r * 0.2, y + r * 0.72, r * 0.11, r * 0.11, '#ffc83d');
       ell(x + r * 0.2, y + r * 0.72, r * 0.11, r * 0.11, '#ffc83d');
-    } else if (type === 'tank') {
-      const col = '#6e665b';
+    } else if (type === 'tank' || type === 'boss_colossus') {
+      const isColossus = type === 'boss_colossus';
+      const col = isColossus ? '#5d574e' : '#6e665b';
       poly([[x - r * 1.2, y - r * 0.1], [x - r * 0.8, y - r * 0.26], [x - r * 0.72, y + r * 0.34], [x - r * 1.1, y + r * 0.42]], shade(col, -0.06), dk, lwOut);
       poly([[x + r * 1.2, y - r * 0.1], [x + r * 0.8, y - r * 0.26], [x + r * 0.72, y + r * 0.34], [x + r * 1.1, y + r * 0.42]], shade(col, -0.06), dk, lwOut);
       const body = [[x - r * 0.92, y - r * 0.32], [x - r * 0.54, y - r * 0.94], [x + r * 0.54, y - r * 0.92], [x + r * 0.94, y - r * 0.24], [x + r * 0.7, y + r * 0.74], [x - r * 0.68, y + r * 0.74]];
       poly(body, col, dk, lwOut);
-      poly([[x - r * 0.54, y - r * 0.94], [x + r * 0.54, y - r * 0.92], [x + r * 0.16, y - r * 0.24], [x - r * 0.68, y - r * 0.22]], '#9b9285');
+      poly([[x - r * 0.54, y - r * 0.94], [x + r * 0.54, y - r * 0.92], [x + r * 0.16, y - r * 0.24], [x - r * 0.68, y - r * 0.22]], isColossus ? '#b3a792' : '#9b9285');
       poly(body, null, dk, lwOut);
-      cx.strokeStyle = '#ff7b1a'; cx.lineWidth = Math.max(1.2, r * 0.1);
+      cx.strokeStyle = isColossus ? '#ffd447' : '#ff7b1a'; cx.lineWidth = Math.max(1.2, r * 0.12);
       cx.beginPath(); cx.moveTo(x - r * 0.14, y - r * 0.62); cx.lineTo(x + r * 0.08, y - r * 0.28); cx.lineTo(x - r * 0.1, y + r * 0.06); cx.lineTo(x + r * 0.16, y + r * 0.42); cx.stroke();
-      ell(x - r * 0.32, y + r * 0.22, r * 0.14, r * 0.12, '#ff8f1f', dk, lwThin * 0.7);
-      ell(x + r * 0.32, y + r * 0.22, r * 0.14, r * 0.12, '#ff8f1f', dk, lwThin * 0.7);
+      ell(x - r * 0.32, y + r * 0.22, r * 0.14, r * 0.12, isColossus ? '#78d5ff' : '#ff8f1f', dk, lwThin * 0.7);
+      ell(x + r * 0.32, y + r * 0.22, r * 0.14, r * 0.12, isColossus ? '#78d5ff' : '#ff8f1f', dk, lwThin * 0.7);
+      if (isColossus) {
+        poly([[x - r * 0.42, y - r * 0.76], [x - r * 0.26, y - r * 1.16], [x, y - r * 0.88], [x + r * 0.26, y - r * 1.16], [x + r * 0.42, y - r * 0.76]], '#f2c138', dk, lwThin);
+      }
     } else if (type === 'shielded') {
       const col = '#4f6f94';
       rr(x - r * 0.78, y - r * 0.72, r * 1.56, r * 1.08, r * 0.28, shade(col, -0.18), dk, lwOut);
@@ -407,15 +413,31 @@ const Render = (function () {
       poly([[x + r * 0.54, y - r * 0.52], [x + r * 1.1, y - r * 1.2], [x + r * 0.22, y - r * 0.68]], '#f5edd6', dk, lwThin);
       ell(x - r * 0.26, y + r * 0.06, r * 0.13, r * 0.13, '#fff252', dk, lwThin * 0.5);
       ell(x + r * 0.26, y + r * 0.06, r * 0.13, r * 0.13, '#fff252', dk, lwThin * 0.5);
-    } else if (type === 'matryoshka') {
-      const col = '#7238ba';
-      poly([[x, y - r * 1.12], [x + r * 0.92, y + r * 0.84], [x - r * 0.92, y + r * 0.84]], col, dk, lwOut);
-      ell(x, y + r * 0.14, r * 0.42, r * 0.32, '#1b0d29', dk, lwThin);
-      ell(x - r * 0.16, y + r * 0.14, r * 0.1, r * 0.1, '#ff94f0');
-      ell(x + r * 0.16, y + r * 0.14, r * 0.1, r * 0.1, '#ff94f0');
-      ell(x + r, y - r * 0.2, r * 0.22, r * 0.22, '#e04cff', dk, lwThin);
-    } else if (type === 'boss') {
-      const col = '#4c7a38';
+    } else if (type === 'matryoshka' || type === 'boss_brood') {
+      const isBrood = type === 'boss_brood';
+      const col = isBrood ? '#68218a' : '#7238ba';
+      poly([[x, y - r * 1.12], [x + r * 0.96, y + r * 0.84], [x - r * 0.96, y + r * 0.84]], col, dk, lwOut);
+      ell(x, y + r * 0.14, r * 0.44, r * 0.34, '#1b0d29', dk, lwThin);
+      ell(x - r * 0.16, y + r * 0.14, r * 0.1, r * 0.1, isBrood ? '#8eff75' : '#ff94f0');
+      ell(x + r * 0.16, y + r * 0.14, r * 0.1, r * 0.1, isBrood ? '#8eff75' : '#ff94f0');
+      ell(x + r, y - r * 0.2, r * 0.24, r * 0.24, isBrood ? '#75ff66' : '#e04cff', dk, lwThin);
+      if (isBrood) {
+        ell(x - r, y - r * 0.2, r * 0.24, r * 0.24, '#75ff66', dk, lwThin);
+        poly([[x - r * 0.36, y - r * 0.82], [x, y - r * 1.28], [x + r * 0.36, y - r * 0.82]], '#f2c138', dk, lwThin);
+      }
+    } else if (type === 'boss_titan') {
+      const col = '#8c1f1b';
+      poly([[x - r * 0.62, y - r * 0.58], [x - r * 1.32, y - r * 1.26], [x - r * 0.24, y - r * 0.78]], '#f7e5c1', dk, lwOut);
+      poly([[x + r * 0.62, y - r * 0.58], [x + r * 1.32, y - r * 1.26], [x + r * 0.24, y - r * 0.78]], '#f7e5c1', dk, lwOut);
+      ell(x, y, r * 0.98, r * 0.92, col, dk, lwOut);
+      ell(x - r * 0.18, y - r * 0.24, r * 0.54, r * 0.34, '#c73a28');
+      poly([[x - r * 0.45, y - r * 0.68], [x - r * 0.28, y - r * 1.12], [x, y - r * 0.82], [x + r * 0.28, y - r * 1.12], [x + r * 0.45, y - r * 0.68]], '#ffcf40', dk, lwThin);
+      ell(x - r * 0.28, y + r * 0.12, r * 0.15, r * 0.14, '#fff066', dk, lwThin * 0.6);
+      ell(x + r * 0.28, y + r * 0.12, r * 0.15, r * 0.14, '#fff066', dk, lwThin * 0.6);
+      poly([[x - r * 0.36, y + r * 0.44], [x - r * 0.24, y + r * 0.94], [x - r * 0.1, y + r * 0.46]], '#faf3de', dk, lwThin);
+      poly([[x + r * 0.36, y + r * 0.44], [x + r * 0.24, y + r * 0.94], [x + r * 0.1, y + r * 0.46]], '#faf3de', dk, lwThin);
+    } else if (type === 'boss' || type === 'miniboss') {
+      const col = type === 'miniboss' ? '#7a5a26' : '#4c7a38';
       cx.save(); cx.translate(x + r * 0.98, y + r * 0.04); cx.rotate(-0.14);
       rr(-r * 0.13, -r * 0.62, r * 0.26, r * 1.32, r * 0.09, '#573a1e', dk, lwOut);
       ell(0, r * 0.64, r * 0.3, r * 0.36, '#4a3118', dk, lwOut);
@@ -433,7 +455,11 @@ const Render = (function () {
   function getCreepSprite(type) {
     if (CREEP_SPRITES[type]) return CREEP_SPRITES[type];
     const SPR_SCALE = 3;
-    const r = type === 'boss' ? 9.2 : type === 'swarm' ? 5.2 : 6.4;
+    const r = type === 'boss_titan' ? 10.2
+      : (type === 'boss_colossus' || type === 'boss_brood' || type === 'boss') ? 9.4
+      : type === 'miniboss' ? 8.0
+      : type === 'swarm' ? 5.2
+      : 6.4;
     const sizeL = Math.ceil(r * 3.4);
     const halfL = sizeL / 2;
     const off = document.createElement('canvas');
@@ -460,31 +486,37 @@ const Render = (function () {
     const q = toView(wx, wy, flip);
     const x = q.x, y = q.y;
     const type = c.type;
-    const def = B.CREEPS[type];
+    const def = B.CREEPS[type] || B.CREEPS.normal;
     const spr = getCreepSprite(type);
     const r = spr.r;
 
+    if (c.enraged) {
+      const rp = 1 + Math.sin(t * 10) * 0.12;
+      ell(x, y, r * 1.65 * rp, r * 1.6 * rp, 'rgba(255,56,36,0.28)', '#ff5938', 1.7);
+    }
     if (c.slowT > 0 && !def.unslowable) {
       ell(x, y, r * 1.42, r * 1.4, 'rgba(159,216,255,0.28)', 'rgba(191,233,255,0.85)', 1.2);
     }
-    if (c.acidT > 0) {
+    if (c.acidT > 0 || c.causticT > 0) {
       ell(x, y, r * 1.38, r * 1.35, 'rgba(140,235,56,0.22)', '#8be838', 1.1);
     }
     if (type === 'unstoppable') {
       ell(x, y, r * 1.4, r * 1.34, 'rgba(255,198,56,0.2)', 'rgba(255,208,72,0.88)', 1.2);
-    } else if (type === 'regen') {
+    } else if (def.regenPct > 0 && !(c.burnT > 0 || c.acidT > 0 || c.causticT > 0)) {
       const pr = (t * 0.8 + c.id * 0.17) % 1;
-      ell(x, y, r * (1.05 + pr * 0.45), r * (1.0 + pr * 0.4), null, `rgba(120,235,120,${0.6 * (1 - pr)})`, 1.1);
+      ell(x, y, r * (1.05 + pr * 0.45), r * (1.0 + pr * 0.4), null, `rgba(120,235,120,${0.55 * (1 - pr)})`, 1.1);
     }
 
     cx.drawImage(spr.cv, x - spr.halfL, y - spr.halfL, spr.sizeL, spr.sizeL);
 
     if (type === 'goblin') {
       drawStar(x - r * 0.95, y - r * 0.72, r * 0.35 * (0.7 + 0.3 * Math.sin(t * 7)), '#fff5a8', '#8c5d04', 0.7);
-    } else if (type === 'shielded' && c.shields > 0) {
-      for (let i = 0; i < c.shields; i++) {
-        const a = t * 2.6 + i * (Math.PI / 2);
-        ell(x + Math.cos(a) * r * 1.32, y + Math.sin(a) * r * 1.15, r * 0.2, r * 0.2, '#78c9ff', '#ffffff', 0.7);
+    }
+    if (c.shields > 0) {
+      const pips = Math.min(6, c.shields);
+      for (let i = 0; i < pips; i++) {
+        const a = t * 2.6 + i * ((Math.PI * 2) / pips);
+        ell(x + Math.cos(a) * r * 1.34, y + Math.sin(a) * r * 1.16, r * 0.2, r * 0.2, '#78c9ff', '#ffffff', 0.7);
       }
     }
 
@@ -520,6 +552,10 @@ const Render = (function () {
       } else if (ev.kind === 'crit') {
         bursts.push({ kind: 'crit', x: ev.x, y: ev.y, r: ev.r || 12, age: 0, life: 0.34 });
         floats.push({ text: 'КРИТ!', x: ev.x, y: ev.y - 11, color: '#ffe44d', age: 0, life: 0.72 });
+      } else if (ev.kind === 'enrage') {
+        bursts.push({ kind: 'splash', x: ev.x, y: ev.y, r: 34, age: 0, life: 0.6 });
+        floats.push({ text: 'ЯРОСТЬ!', x: ev.x, y: ev.y - 14, color: '#ff6448', age: 0, life: 1.0 });
+        if (onSfx) onSfx('wave', ev);
       } else if (ev.kind === 'burst') {
         bursts.push({ kind: ev.bkind || 'splash', x: ev.x, y: ev.y, r: ev.r || 18, age: 0, life: 0.42 });
       } else if (ev.kind === 'gold') {
@@ -533,9 +569,10 @@ const Render = (function () {
         });
         if (onSfx) onSfx('kill', ev);
       } else if (ev.kind === 'build' && onSfx) onSfx('build', ev);
-      else if ((ev.kind === 'upgrade' || ev.kind === 'branch' || ev.kind === 'stat') && onSfx) onSfx('upgrade', ev);
+      else if ((ev.kind === 'upgrade' || ev.kind === 'branch' || ev.kind === 'stat' || ev.kind === 'relic') && onSfx) onSfx('upgrade', ev);
       else if (ev.kind === 'sell' && onSfx) onSfx('sell', ev);
       else if (ev.kind === 'wave' && onSfx) onSfx('wave', ev);
+      else if (ev.kind === 'victory' && onSfx) onSfx('upgrade', ev);
       else if (ev.kind === 'gameover' && onSfx) onSfx('lose', ev);
     }
     if (shots.length > 45) shots.splice(0, shots.length - 45);
@@ -720,7 +757,7 @@ const Render = (function () {
     const cellSize = gMy.w / gMy.cols;
     for (const tw of g.towers) {
       if (tw.type === 'aura') {
-        const aSpec = C.getAuraSpec(tw);
+        const aSpec = C.getAuraSpec(tw, g);
         const wp = C.cellCenter(g.mapId, C.towerGrid(tw), tw.col, tw.row);
         const q = toView(wp.x, wp.y, flip);
         const sel = state.selTowerId === tw.id;
@@ -734,7 +771,7 @@ const Render = (function () {
         cx.stroke();
         cx.restore();
       } else if (state.selTowerId === tw.id) {
-        const st = C.getTowerStats(tw, g.towers, g.mapId);
+        const st = C.getTowerStats(tw, g.towers, g.mapId, g);
         const wp = C.cellCenter(g.mapId, C.towerGrid(tw), tw.col, tw.row);
         const q = toView(wp.x, wp.y, flip);
         cx.save();

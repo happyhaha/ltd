@@ -1,5 +1,5 @@
 // Мультиплеер на двоих через PeerJS (4-значный код комнаты).
-// Хост выбирает карту, запускает симуляцию и рассылает снимки (~14 Гц); гость шлёт свои команды.
+// Хост выбирает карту, сложность и лимит, запускает симуляцию и рассылает снимки (~14 Гц); гость шлёт команды.
 const MP = (function () {
   'use strict';
 
@@ -9,6 +9,7 @@ const MP = (function () {
   let code = null;
   let mapId = 'circle';
   let creepLimit = 80;
+  let difficulty = 'normal';
   let hooks = null;
   let retryTimer = null;
   let closed = false;
@@ -53,8 +54,8 @@ const MP = (function () {
       linked = true;
       if (role === 'host') {
         const seed = 1000 + Math.floor(Math.random() * 900000);
-        send({ t: 'start', mapId, seed, code, creepLimit });
-        if (hooks && hooks.onStart) hooks.onStart({ role: 'host', mapId, seed, code, creepLimit });
+        send({ t: 'start', mapId, seed, code, creepLimit, difficulty });
+        if (hooks && hooks.onStart) hooks.onStart({ role: 'host', mapId, seed, code, creepLimit, difficulty });
       }
       if (hooks && hooks.onStatus) hooks.onStatus('connected');
     });
@@ -63,14 +64,16 @@ const MP = (function () {
       if (d.t === 'start' && role === 'guest') {
         mapId = d.mapId || 'circle';
         creepLimit = Number(d.creepLimit) || 80;
-        if (hooks && hooks.onStart) hooks.onStart({ role: 'guest', mapId, seed: d.seed || 12345, code, creepLimit });
+        difficulty = d.difficulty || 'normal';
+        if (hooks && hooks.onStart) hooks.onStart({ role: 'guest', mapId, seed: d.seed || 12345, code, creepLimit, difficulty });
       } else if (d.t === 'snap' && role === 'guest') {
         if (hooks && hooks.onSnap) hooks.onSnap(d.snap);
       } else if (d.t === 'cmd' && role === 'host') {
         if (hooks && hooks.onGuestCmd) hooks.onGuestCmd(d.act);
       } else if (d.t === 'restart' && role === 'guest') {
         creepLimit = Number(d.creepLimit) || creepLimit;
-        if (hooks && hooks.onRestart) hooks.onRestart(d.mapId, d.seed, creepLimit);
+        difficulty = d.difficulty || difficulty;
+        if (hooks && hooks.onRestart) hooks.onRestart(d.mapId, d.seed, creepLimit, difficulty);
       }
     });
     c.on('close', () => {
@@ -85,12 +88,13 @@ const MP = (function () {
     c.on('error', () => {});
   }
 
-  function hostRoom(chosenMap, desiredCode, chosenLimit) {
+  function hostRoom(chosenMap, desiredCode, chosenLimit, chosenDiff) {
     leave();
     closed = false;
     role = 'host';
     mapId = chosenMap || 'circle';
     creepLimit = Number(chosenLimit) || 80;
+    difficulty = chosenDiff || 'normal';
     code = desiredCode || newCode();
 
     if (typeof Peer === 'undefined') {
@@ -106,7 +110,7 @@ const MP = (function () {
     }
 
     peer.on('open', () => {
-      if (hooks && hooks.onHostReady) hooks.onHostReady(code, mapId, creepLimit);
+      if (hooks && hooks.onHostReady) hooks.onHostReady(code, mapId, creepLimit, difficulty);
     });
     peer.on('connection', c => {
       if (conn && conn.open) {
@@ -118,8 +122,7 @@ const MP = (function () {
     peer.on('error', e => {
       if (closed) return;
       if (e && e.type === 'unavailable-id') {
-        // Редкое совпадение 4-значного кода — пробуем другой
-        hostRoom(mapId, newCode(), creepLimit);
+        hostRoom(mapId, newCode(), creepLimit, difficulty);
         return;
       }
       if (hooks && hooks.onError) hooks.onError('Ошибка сети: ' + (e.type || 'peer'));
@@ -189,11 +192,12 @@ const MP = (function () {
     return false;
   }
 
-  function sendRestart(newMapId, newSeed, newLimit) {
+  function sendRestart(newMapId, newSeed, newLimit, newDiff) {
     if (role === 'host') {
       mapId = newMapId;
       creepLimit = Number(newLimit) || creepLimit;
-      send({ t: 'restart', mapId: newMapId, seed: newSeed, creepLimit });
+      difficulty = newDiff || difficulty;
+      send({ t: 'restart', mapId: newMapId, seed: newSeed, creepLimit, difficulty });
     }
   }
 

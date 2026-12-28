@@ -487,3 +487,82 @@ footer{
   font-weight:700;
   margin-bottom:6px;
 }
+.rec-badge.win{
+  background:#c9efbe;
+  border-color:#449a34;
+  color:#1a4712;
+}
+.chip.relic-chip{
+  background:#37254a;
+  border-color:#a578dc;
+  color:#f0dfff;
+  cursor:pointer;
+}
+.sel-up.maxed{
+  background:linear-gradient(180deg,#e9e0cc,#d8ccb2);
+  border-color:#b7a582;
+  color:#5c4b36;
+  opacity:.72;
+}
+.pts-pill{
+  display:inline-block;
+  margin-left:5px;
+  padding:0 5px;
+  border-radius:999px;
+  background:#e6d3ad;
+  border:1px solid #bfa473;
+  color:#4b3516;
+  font-size:10.5px;
+  font-weight:700;
+  vertical-align:middle;
+}
+.pts-pill.full{
+  background:#f4d474;
+  border-color:#b88412;
+  color:#4a2f00;
+}
+.diff-grid{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:4px;
+  background:#ead9b8;
+  padding:3px;
+  border-radius:11px;
+  margin:6px 0 4px;
+}
+.diff-grid button{
+  height:36px;
+  border-radius:8px;
+  font-size:12.5px;
+  font-weight:700;
+  color:var(--ink);
+}
+.diff-grid button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
+.diff-hint{font-size:11.5px;color:var(--soft);margin:0 0 6px}
+.relic-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.relic-card{
+  text-align:left;
+  width:100%;
+  background:linear-gradient(180deg,#fffaf0,#f3e5c8);
+  border:2px solid #c99728;
+  border-radius:12px;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  box-shadow:0 2px 8px rgba(42,29,18,.12);
+}
+.relic-card:active{transform:scale(.99)}
+.relic-card b{font-size:14px;color:#2a1d12}
+.relic-card small{font-size:12px;color:#5c4632;line-height:1.3}
+.relic-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+.relic-tag{
+  display:inline-block;
+  padding:2px 8px;
+  border-radius:999px;
+  background:#efe4fa;
+  border:1px solid #b894dc;
+  color:#3c1f5c;
+  font-size:11.5px;
+  font-weight:700;
+}
