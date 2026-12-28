@@ -186,6 +186,34 @@ header{
 }
 #toast.on{opacity:1}
 #toast.red{background:rgba(158,34,26,.96);border-color:#ff8a7a}
+#netBanner{
+  position:absolute;
+  left:8px;
+  right:8px;
+  top:8px;
+  z-index:7;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:7px 10px;
+  border-radius:11px;
+  background:rgba(28,20,12,.94);
+  border:1.5px solid #e8b83a;
+  color:#fff6dc;
+  font-size:12px;
+  font-weight:600;
+  box-shadow:0 4px 16px rgba(0,0,0,.5);
+}
+#netBanner .nb-tx{flex:1;min-width:0;line-height:1.25}
+#netBanner .nb-btn{
+  flex:none;
+  padding:5px 10px;
+  border-radius:8px;
+  background:#e8b83a;
+  color:#2a1d12;
+  font-size:11.5px;
+  font-weight:800;
+}
 
 /* Нижний пергаментный док под большой палец */
 footer{

@@ -33,6 +33,8 @@
   let lastPanelKey = '';
   let lastCountdownSec = -1;
   let lastEarlyBonus = -1;
+  let coopPaused = false;
+  let netBannerMode = '';
 
   const EL = {
     hWave: $('hWave'),
@@ -48,10 +50,36 @@
     sheet: $('sheet'),
     panel: $('panel'),
     cv: $('cv'),
+    netBanner: $('netBanner'),
     toast: $('toast'),
     bMute: $('bMute'),
     bMenu: $('bMenu'),
   };
+
+  function setNetBanner(mode) {
+    netBannerMode = mode || '';
+    const el = EL.netBanner;
+    if (!el) return;
+    if (!netBannerMode) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    el.hidden = false;
+    if (netBannerMode === 'host_wait') {
+      el.innerHTML = `<span class="nb-tx">Напарник отошёл — игра на паузе. Ждём возврата…</span><button type="button" class="nb-btn" id="nbResume">Играть</button>`;
+      const b = $('nbResume');
+      if (b) b.addEventListener('click', () => { coopPaused = false; setNetBanner('host_solo'); });
+    } else if (netBannerMode === 'host_solo') {
+      el.innerHTML = `<span class="nb-tx">Ждём возврата напарника (код ${MP.getCode() || ''})…</span><button type="button" class="nb-btn" id="nbPause">Пауза</button>`;
+      const b = $('nbPause');
+      if (b) b.addEventListener('click', () => { coopPaused = true; setNetBanner('host_wait'); });
+    } else if (netBannerMode === 'guest_reconn') {
+      el.innerHTML = `<span class="nb-tx">Связь прервалась — переподключаемся к ${MP.getCode() || ''}…</span><button type="button" class="nb-btn" id="nbRetry">Повторить</button>`;
+      const b = $('nbRetry');
+      if (b) b.addEventListener('click', () => { MP.revive(); toast('Пробуем переподключиться…'); });
+    }
+  }
 
   const fmtTime = sec => {
     const s = Math.max(0, Math.floor(sec));
@@ -695,19 +723,34 @@
   function showHostWaiting(code, mapId, limit, diffId) {
     const lim = C.clampCreepLimit(limit != null ? limit : menuLimit);
     const dDef = B.DIFFICULTIES[diffId || menuDiff] || B.DIFFICULTIES.normal;
+    const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
     showSheet(`
       <h2>Комната создана</h2>
-      <p class="lead">Карта: <b>${B.MAPS[mapId].name}</b> · <b>${dDef.name}</b> · Лимит: <b>${lim}</b>. Отправь код напарнику.</p>
+      <p class="lead">Карта: <b>${B.MAPS[mapId].name}</b> · <b>${dDef.name}</b> · Лимит: <b>${lim}</b>. Можно смело свернуть браузер и скинуть код в WhatsApp — комната сохранится!</p>
       <div class="code-box">
         <div style="font-size:12px;color:var(--soft)">4 цифры для подключения</div>
         <div class="code-big">${code}</div>
-        <div class="row-gap">
-          <button type="button" class="btn full" id="hCopyCode">Скопировать код</button>
-          <button type="button" class="btn alt full" id="hCopyLink">Ссылку</button>
+        <div class="stack" style="margin-top:6px">
+          ${canShare ? '<button type="button" class="go full" id="hShareNative">Отправить другу (WhatsApp / др.)</button>' : ''}
+          <div class="row-gap">
+            <button type="button" class="btn full" id="hCopyCode">Скопировать код</button>
+            <button type="button" class="btn alt full" id="hCopyLink">Ссылку</button>
+          </div>
         </div>
       </div>
       <button type="button" class="btn alt full" id="hCancel">Отмена</button>
     `);
+    const shareNative = $('hShareNative');
+    if (shareNative) {
+      shareNative.addEventListener('click', () => {
+        const url = MP.shareUrl(code);
+        navigator.share({
+          title: 'Зелёная Оборона — кооп',
+          text: `Заходи в комнату ${code}!`,
+          url,
+        }).catch(() => {});
+      });
+    }
     $('hCopyCode').addEventListener('click', () => {
       if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
       toast(`Код ${code} скопирован`);
@@ -723,9 +766,13 @@
   function showJoining(code) {
     showSheet(`
       <h2>Подключение...</h2>
-      <p class="lead">Ищем комнату <b>${code}</b>. Подожди пару секунд.</p>
-      <button type="button" class="btn alt full" id="jCancel">Отмена</button>
+      <p class="lead" id="jLead">Ищем комнату <b>${code}</b>. Если друг сейчас отправляет код в мессенджере — просто подожди, игра начнётся автоматически, как только он вернётся в браузер.</p>
+      <div class="stack">
+        <button type="button" class="go full" id="jRetry">Попробовать сейчас</button>
+        <button type="button" class="btn alt full" id="jCancel">Отмена</button>
+      </div>
     `);
+    $('jRetry').addEventListener('click', () => { MP.revive(); toast('Ищем комнату ' + code + '…'); });
     $('jCancel').addEventListener('click', () => { MP.leave(); showMenu(); });
   }
 
@@ -770,7 +817,7 @@
         closeSheet();
       });
     }
-    $('goMenu').addEventListener('click', () => { MP.leave(); showMenu(); });
+    $('goMenu').addEventListener('click', () => { MP.leave(); setNetBanner(''); showMenu(); });
   }
 
   function startNewGame(mode, mapId, playerIdx, seed, creepLimit, difficulty) {
@@ -780,6 +827,8 @@
     sellConfirmId = null;
     overShown = false;
     relicModalKey = '';
+    coopPaused = false;
+    setNetBanner('');
     speed = 1;
     lastSentEvId = 0;
     hudCache = {};
@@ -841,6 +890,27 @@
       startNewGame('coop', cfg.mapId, cfg.role === 'guest' ? 1 : 0, cfg.seed, cfg.creepLimit, cfg.difficulty);
       toast(`Напарник в игре! ${B.MAPS[cfg.mapId].name}`);
     },
+    getResumeSnap() {
+      if (!g) return null;
+      lastSentEvId = g.evSeq || 0;
+      return C.exportSnapshot(g, null);
+    },
+    onResume(cfg) {
+      closeSheet();
+      if (!g || g.mode !== 'coop' || myPlayer !== 1 || !cfg.wasInMatch) {
+        startNewGame('coop', cfg.mapId, 1, cfg.seed, cfg.creepLimit, cfg.difficulty);
+      }
+      coopPaused = false;
+      setNetBanner('');
+      if (cfg.snap) {
+        C.applySnapshot(g, cfg.snap);
+        if (g.over) showEndModal();
+        else if (g.relicChoices && g.relicChoices.length) showRelicDraft();
+      }
+      renderHUD();
+      renderPanel(true);
+      toast(`Связь восстановлена! Волна ${g.wave || 1}`);
+    },
     onGuestCmd(act) {
       if (!g || g.mode !== 'coop' || myPlayer !== 0) return;
       const res = C.applyAction(g, 1, act);
@@ -857,6 +927,10 @@
     },
     onSnap(snap) {
       if (!g || myPlayer !== 1) return;
+      if (coopPaused || netBannerMode) {
+        coopPaused = false;
+        setNetBanner('');
+      }
       const wasOver = g.over;
       const hadChoices = !!(g.relicChoices && g.relicChoices.length);
       C.applySnapshot(g, snap);
@@ -878,8 +952,26 @@
       startNewGame('coop', mapId, 1, seed, limit, diffId);
     },
     onStatus(st) {
-      if (st === 'disconnected') toast('Напарник отключился...', true, 3000);
-      else if (st === 'waiting') toast('Ждём открытия комнаты...', false, 1800);
+      if (st === 'connected' || st === 'reconnected') {
+        coopPaused = false;
+        setNetBanner('');
+        if (st === 'reconnected') toast('Напарник вернулся в игру!');
+      } else if (st === 'disconnected') {
+        if (g && g.mode === 'coop' && !g.over && MP.isMatchStarted()) {
+          if (myPlayer === 0) {
+            coopPaused = true;
+            setNetBanner('host_wait');
+            toast('Напарник отошёл — игра на паузе', false, 2400);
+          } else {
+            coopPaused = true;
+            setNetBanner('guest_reconn');
+            toast('Связь прервалась — переподключаемся…', true, 2600);
+          }
+        }
+      } else if (st === 'waiting') {
+        const jl = $('jLead');
+        if (jl) jl.innerHTML = `Ждём хоста в комнате <b>${MP.getCode() || ''}</b>… Если друг сейчас в мессенджере, игра начнётся сразу после его возврата в браузер.`;
+      }
     },
     onError(msg) {
       toast(msg, true, 2600);
@@ -892,7 +984,7 @@
     const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
     lastTs = ts;
 
-    if (g && !g.over && !EL.ov.classList.contains('on')) {
+    if (g && !g.over && !coopPaused && !EL.ov.classList.contains('on')) {
       const simDt = dt * (g.mode === 'solo' ? speed : 1);
       if (g.mode === 'solo' || myPlayer === 0) {
         C.step(g, simDt);

@@ -306,4 +306,150 @@ test('Aghanim Awakening requires 6/6 points, escalates cost (1800->2200), boosts
   assert.strictEqual(snap.towers[1].awakened, true);
 });
 
+test('MP preserves host room code after background disconnect and resumes mid-game without resetting wave', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  const mpCode = fs.readFileSync(path.join(__dirname, '../src/ui/mp.js'), 'utf8');
+
+  // Lightweight in-memory PeerJS broker mock
+  const registry = new Map();
+  class MockConn {
+    constructor(peerId) {
+      this.peer = peerId;
+      this.open = false;
+      this.handlers = {};
+      this.other = null;
+    }
+    on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
+    emit(ev, arg) { (this.handlers[ev] || []).forEach(fn => fn(arg)); }
+    send(msg) {
+      if (!this.open || !this.other || !this.other.open) return;
+      this.other.emit('data', JSON.parse(JSON.stringify(msg)));
+    }
+    close() {
+      if (!this.open) return;
+      this.open = false;
+      this.emit('close');
+      if (this.other && this.other.open) {
+        this.other.open = false;
+        this.other.emit('close');
+      }
+    }
+  }
+  let anonSeq = 1;
+  class MockPeer {
+    constructor(id) {
+      this.id = (typeof id === 'string' && id) ? id : ('guest-' + anonSeq++);
+      this.disconnected = false;
+      this.destroyed = false;
+      this.handlers = {};
+      this.conns = [];
+      registry.set(this.id, this);
+    }
+    on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
+    emit(ev, arg) { (this.handlers[ev] || []).forEach(fn => fn(arg)); }
+    removeAllListeners() { this.handlers = {}; }
+    reconnect() {
+      this.disconnected = false;
+      registry.set(this.id, this);
+    }
+    destroy() {
+      this.destroyed = true;
+      this.conns.forEach(c => c.close());
+      if (registry.get(this.id) === this) registry.delete(this.id);
+    }
+    connect(targetId) {
+      const cGuest = new MockConn(targetId);
+      const target = registry.get(targetId);
+      if (!target || target.disconnected || target.destroyed) {
+        this.emit('error', { type: 'peer-unavailable' });
+        return cGuest;
+      }
+      const cHost = new MockConn(this.id);
+      cGuest.other = cHost;
+      cHost.other = cGuest;
+      this.conns.push(cGuest);
+      target.conns.push(cHost);
+      target.emit('connection', cHost);
+      cHost.open = true;
+      cGuest.open = true;
+      cHost.emit('open');
+      cGuest.emit('open');
+      return cGuest;
+    }
+  }
+
+  function loadMP() {
+    const ctx = {
+      Peer: MockPeer,
+      location: { href: 'https://example.com/', search: '' },
+      URLSearchParams,
+      history: { replaceState() {} },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      Date,
+      Math,
+    };
+    vm.runInNewContext(mpCode + '; this._MP = MP;', ctx);
+    return ctx._MP;
+  }
+
+  const hostMP = loadMP();
+  const guestMP = loadMP();
+  let hostStarts = 0, guestStarts = 0, guestResumes = 0, resumedWave = 0;
+
+  hostMP.init({
+    onHostReady() {},
+    onStart() { hostStarts += 1; },
+    getResumeSnap() { return { wave: 18, time: 300 }; },
+    onStatus() {},
+  });
+  guestMP.init({
+    onStart() { guestStarts += 1; },
+    onResume(cfg) { guestResumes += 1; resumedWave = cfg.snap.wave; },
+    onStatus() {},
+  });
+
+  // 1. Host opens room 4821
+  const roomCode = hostMP.hostRoom('circle', '4821', 80, 'normal');
+  assert.strictEqual(roomCode, '4821');
+  const hostPeer = registry.get('cooptd-v1-4821');
+  hostPeer.emit('open', hostPeer.id);
+
+  // 2. Host switches to WhatsApp (peer disconnects), then returns via revive()
+  hostPeer.disconnected = true;
+  hostMP.revive();
+  assert.strictEqual(hostMP.getCode(), '4821', 'room code must stay 4821 after WhatsApp return');
+  assert.strictEqual(hostPeer.disconnected, false, 'host signaling must reconnect on revive');
+
+  // 3. Guest joins 4821 -> initial start fires once on both sides
+  guestMP.joinRoom('4821');
+  const guestPeer1 = Array.from(registry.values()).find(p => p.id.startsWith('guest-'));
+  guestPeer1.emit('open', guestPeer1.id);
+  assert.strictEqual(hostStarts, 1);
+  assert.strictEqual(guestStarts, 1);
+  assert.strictEqual(guestResumes, 0);
+
+  // 4. Guest leaves browser mid-game (wave 18) and returns via revive()
+  guestMP.revive(); // tears down old conn if unlinked or pings; simulate actual drop:
+  const activeHostConn = registry.get('cooptd-v1-4821');
+  assert(activeHostConn);
+  guestPeer1.destroy();
+  guestMP.revive();
+  const guestPeer2 = Array.from(registry.values()).find(p => p.id.startsWith('guest-') && !p.destroyed);
+  guestPeer2.emit('open', guestPeer2.id);
+
+  // Must resume at wave 18 WITHOUT restarting wave 1!
+  assert.strictEqual(hostStarts, 1, 'host must NOT restart match on guest reconnect');
+  assert.strictEqual(guestStarts, 1, 'guest must NOT restart match on reconnect');
+  assert.strictEqual(guestResumes, 1, 'guest must receive resume event');
+  assert.strictEqual(resumedWave, 18, 'guest must resume directly at wave 18');
+
+  hostMP.leave();
+  guestMP.leave();
+});
+
 console.log(`\nALL ${passed} TESTS PASSED!`);
