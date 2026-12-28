@@ -359,6 +359,12 @@ const Core = (function () {
     if (g.events.length > 70) g.events.splice(0, g.events.length - 70);
   }
 
+  function clampCreepLimit(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return R.CREEP_LIMIT;
+    return Math.max(20, Math.min(500, Math.round(n)));
+  }
+
   // ---------- Создание игры ----------
   function newGame(opts) {
     opts = opts || {};
@@ -369,7 +375,9 @@ const Core = (function () {
       mapId,
       mode,
       seed,
+      creepLimit: clampCreepLimit(opts.creepLimit),
       _rngState: seed,
+      _lastSnapEvId: 0,
       bag: [],
       time: 0,
       wave: 0,
@@ -868,7 +876,7 @@ const Core = (function () {
     }
 
     // 5. Проверка проигрыша по лимиту
-    if (creepWeight(g) >= R.CREEP_LIMIT) {
+    if (creepWeight(g) >= g.creepLimit) {
       g.over = true;
       g.overReason = 'limit';
       pushEvent(g, { kind: 'gameover', wave: g.wave, time: g.time });
@@ -876,10 +884,14 @@ const Core = (function () {
   }
 
   // ---------- Сериализация снимка для PeerJS ----------
-  function exportSnapshot(g) {
+  function exportSnapshot(g, sinceEvId) {
+    const events = sinceEvId != null
+      ? g.events.filter(e => e.id > sinceEvId).slice(-24)
+      : g.events.slice(-24);
     return {
       mapId: g.mapId,
       mode: g.mode,
+      creepLimit: g.creepLimit,
       time: Math.round(g.time * 100) / 100,
       wave: g.wave,
       nextWaveKind: g.nextWaveKind,
@@ -892,17 +904,26 @@ const Core = (function () {
         stats: t.stats.slice(), invested: t.invested,
         angle: Math.round((t.angle || 0) * 100) / 100,
       })),
-      creeps: g.creeps.map(c => ({
-        id: c.id, type: c.type, x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10,
-        hp: Math.round(c.hp), maxHp: c.maxHp, shields: c.shields,
-        slowT: c.slowT > 0 ? 1 : 0, stunT: c.stunT > 0 ? 1 : 0,
-        acidT: c.acidT > 0 ? 1 : 0, burnT: c.burnT > 0 ? 1 : 0,
-        hitT: c.hitT > 0 ? 1 : 0,
-      })),
+      creeps: g.creeps.map(c => {
+        const def = B.CREEPS[c.type];
+        const slowMul = (c.slowT > 0 && !def.unslowable) ? (1 - c.slowPct) : 1;
+        const effSpd = (c.stunT > 0 || c.holdT > 0) ? 0 : def.spd * slowMul;
+        return {
+          id: c.id, type: c.type,
+          dist: Math.round(c.dist * 10) / 10,
+          effSpd: Math.round(effSpd * 10) / 10,
+          x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10,
+          hp: Math.round(c.hp), maxHp: c.maxHp, shields: c.shields,
+          slowT: c.slowT > 0 ? 1 : 0, stunT: c.stunT > 0 ? 1 : 0,
+          holdT: c.holdT > 0 ? 1 : 0,
+          acidT: c.acidT > 0 ? 1 : 0, burnT: c.burnT > 0 ? 1 : 0,
+          hitT: c.hitT > 0 ? 1 : 0,
+        };
+      }),
       zones: g.zones.map(z => ({
         kind: z.kind, x: Math.round(z.x), y: Math.round(z.y), r: z.r, t: z.t, dur: z.dur,
       })),
-      events: g.events.slice(-24),
+      events,
     };
   }
 
@@ -910,6 +931,7 @@ const Core = (function () {
     if (!snap) return;
     g.mapId = snap.mapId;
     g.mode = snap.mode;
+    g.creepLimit = clampCreepLimit(snap.creepLimit != null ? snap.creepLimit : g.creepLimit);
     g.time = snap.time;
     g.wave = snap.wave;
     g.nextWaveKind = snap.nextWaveKind;
@@ -917,13 +939,65 @@ const Core = (function () {
     g.over = snap.over;
     g.players = snap.players;
     g.towers = snap.towers;
-    g.creeps = snap.creeps;
+
+    const prevMap = new Map();
+    if (g.creeps) {
+      for (const pc of g.creeps) prevMap.set(pc.id, pc);
+    }
+    const nextCreeps = [];
+    for (const sc of (snap.creeps || [])) {
+      const prev = prevMap.get(sc.id);
+      if (prev && prev.rx != null && Math.hypot(prev.rx - sc.x, prev.ry - sc.y) < 35) {
+        sc.rx = prev.rx;
+        sc.ry = prev.ry;
+      } else {
+        sc.rx = sc.x;
+        sc.ry = sc.y;
+      }
+      nextCreeps.push(sc);
+    }
+    g.creeps = nextCreeps;
+
     g.zones = snap.zones;
-    g.events = snap.events || [];
+    if (!g.events) g.events = [];
+    const incoming = snap.events || [];
+    for (const ev of incoming) {
+      if (ev.id > (g._lastSnapEvId || 0)) {
+        g._lastSnapEvId = ev.id;
+        g.events.push(ev);
+      }
+    }
+    if (g.events.length > 70) g.events.splice(0, g.events.length - 70);
+  }
+
+  function predictGuest(g, dtRaw) {
+    if (!g || g.over) return;
+    const dt = Math.min(0.05, Math.max(0, dtRaw));
+    g.time += dt;
+    g.waveTimer = Math.max(0, g.waveTimer - dt);
+    if (g.zones) {
+      for (let i = 0; i < g.zones.length; i++) g.zones[i].t += dt;
+    }
+    const path = getPath(g.mapId);
+    const k = Math.min(1, dt * 16);
+    for (let i = 0; i < g.creeps.length; i++) {
+      const c = g.creeps[i];
+      if (c.effSpd > 0 && c.dist != null) {
+        c.dist += c.effSpd * dt;
+        const p = samplePath(path, c.dist);
+        c.x = p.x;
+        c.y = p.y;
+      }
+      if (c.rx == null) { c.rx = c.x; c.ry = c.y; }
+      c.rx += (c.x - c.rx) * k;
+      c.ry += (c.y - c.ry) * k;
+      if (c.hitT > 0) c.hitT = Math.max(0, c.hitT - dt);
+    }
   }
 
   return {
     BAL: B,
+    clampCreepLimit,
     buildPath,
     getPath,
     samplePath,
@@ -943,6 +1017,7 @@ const Core = (function () {
     startNextWave,
     dealDamage,
     step,
+    predictGuest,
     exportSnapshot,
     applySnapshot,
     mulberry32,

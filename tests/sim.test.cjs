@@ -161,4 +161,52 @@ test('Simulation runs 30s cleanly on both maps without NaN or exceptions', () =>
   }
 });
 
+test('Custom creepLimit triggers gameover and clamps out-of-range values', () => {
+  assert.strictEqual(Core.clampCreepLimit(undefined), 80);
+  assert.strictEqual(Core.clampCreepLimit(5), 20);
+  assert.strictEqual(Core.clampCreepLimit(999), 500);
+  assert.strictEqual(Core.clampCreepLimit(45.4), 45);
+
+  const g = Core.newGame({ mapId: 'circle', mode: 'solo', seed: 101, creepLimit: 30 });
+  assert.strictEqual(g.creepLimit, 30);
+  g.wave = 1;
+  for (let i = 0; i < 3; i++) Core.spawnCreep(g, 'boss');
+  assert.strictEqual(Core.creepWeight(g), 30);
+  Core.step(g, 0.05);
+  assert.strictEqual(g.over, true);
+  assert.strictEqual(g.overReason, 'limit');
+});
+
+test('Snapshot preserves creepLimit, filters incremental events, and predictGuest advances smoothly', () => {
+  const host = Core.newGame({ mapId: 'eight', mode: 'coop', seed: 202, creepLimit: 60 });
+  host.wave = 1;
+  Core.spawnCreep(host, 'normal');
+  Core.step(host, 0.05);
+  const firstEvSeq = host.evSeq;
+  const snap1 = Core.exportSnapshot(host, 0);
+  assert.strictEqual(snap1.creepLimit, 60);
+  assert(snap1.creeps.length === 1 && snap1.creeps[0].effSpd > 0 && Number.isFinite(snap1.creeps[0].dist));
+
+  const guest = Core.newGame({ mapId: 'eight', mode: 'coop', seed: 202, creepLimit: 80 });
+  Core.applySnapshot(guest, snap1);
+  assert.strictEqual(guest.creepLimit, 60);
+  const beforeDist = guest.creeps[0].dist;
+  const beforeX = guest.creeps[0].rx;
+  const beforeY = guest.creeps[0].ry;
+
+  Core.predictGuest(guest, 0.032);
+  Core.predictGuest(guest, 0.032);
+  const c = guest.creeps[0];
+  assert(Number.isFinite(c.dist) && c.dist > beforeDist, 'dist should advance');
+  assert(Number.isFinite(c.x) && Number.isFinite(c.y));
+  assert(Number.isFinite(c.rx) && Number.isFinite(c.ry));
+  assert(Math.hypot(c.rx - beforeX, c.ry - beforeY) > 0.01, 'visual position should smoothly move');
+
+  // Incremental event filter excludes already-sent events
+  const snap2 = Core.exportSnapshot(host, firstEvSeq);
+  assert(snap2.events.every(e => e.id > firstEvSeq), 'incremental snapshot must only include newer events');
+  Core.applySnapshot(guest, snap2);
+  assert(Number.isFinite(guest.creeps[0].rx) && Number.isFinite(guest.creeps[0].ry));
+});
+
 console.log(`\nALL ${passed} TESTS PASSED!`);

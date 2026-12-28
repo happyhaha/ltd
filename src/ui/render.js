@@ -21,7 +21,11 @@ const Render = (function () {
   };
   const ICONS = {};
 
-  let cv = null, cx = null;
+  let cv = null, cx = null, mainCx = null;
+  let cssW = 0, cssH = 0, curDpr = 1;
+  let resizeObs = null;
+  let terrainCache = { key: '', cv: null, ctx: null };
+  const CREEP_SPRITES = {};
   let viewBox = { sx: 1, ox: 0, oy: 0, W: 360, H: 520 };
   let shots = [];
   let bursts = [];
@@ -35,26 +39,57 @@ const Render = (function () {
     seenEvId = 0;
   }
 
+  function syncCanvasSize() {
+    if (!cv) return;
+    const W = cv.clientWidth || 360;
+    const H = cv.clientHeight || 520;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.round(W * dpr);
+    const ph = Math.round(H * dpr);
+    if (W !== cssW || H !== cssH || dpr !== curDpr || cv.width !== pw || cv.height !== ph) {
+      cssW = W;
+      cssH = H;
+      curDpr = dpr;
+      cv.width = pw;
+      cv.height = ph;
+      terrainCache.key = '';
+    }
+  }
+
   function init(canvas, onReady) {
     cv = canvas;
-    cx = cv.getContext('2d');
+    mainCx = cv.getContext('2d', { alpha: false }) || cv.getContext('2d');
+    cx = mainCx;
     onReadyCb = typeof onReady === 'function' ? onReady : null;
+    syncCanvasSize();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', syncCanvasSize);
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        if (resizeObs) resizeObs.disconnect();
+        resizeObs = new ResizeObserver(syncCanvasSize);
+        resizeObs.observe(cv.parentElement || cv);
+      } catch (e) {}
+    }
     if (atlasImg && typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.uri) {
       atlasImg.onload = () => {
         atlasReady = true;
+        terrainCache.key = '';
         for (const k in ICONS) delete ICONS[k];
         if (onReadyCb) onReadyCb();
       };
       atlasImg.src = ATLAS_DATA.uri;
       if (atlasImg.complete && atlasImg.naturalWidth > 0 && !atlasReady) {
         atlasReady = true;
+        terrainCache.key = '';
         if (onReadyCb) onReadyCb();
       }
     }
     if (bgImg && typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.bgUri) {
-      bgImg.onload = () => { bgReady = true; };
+      bgImg.onload = () => { bgReady = true; terrainCache.key = ''; };
       bgImg.src = ATLAS_DATA.bgUri;
-      if (bgImg.complete && bgImg.naturalWidth > 0) bgReady = true;
+      if (bgImg.complete && bgImg.naturalWidth > 0) { bgReady = true; terrainCache.key = ''; }
     }
     clearVfx();
   }
@@ -254,10 +289,10 @@ const Render = (function () {
   }
 
   // ---------- Башни (реальные спрайты из atlas.webp) ----------
-  function drawTower(tw, s, flip) {
+  function drawTower(tw, mapId, s, flip) {
     const td = B.TOWERS[tw.type];
     const br = C.getBranchDef(tw.type, tw.branchId);
-    const wp = C.cellCenter(tw.mapId, tw.owner, tw.col, tw.row);
+    const wp = C.cellCenter(mapId, tw.owner, tw.col, tw.row);
     const q = toView(wp.x, wp.y, flip);
     const x = q.x, y = q.y;
 
@@ -317,39 +352,11 @@ const Render = (function () {
     ell(x + r * 0.28, y + r * 0.08, r * 0.16, r * 0.17, goldVar ? '#fff8d6' : '#ffe852', dk, lwThin * 0.6);
   }
 
-  function drawCreep(c, t, flip) {
-    const q = toView(c.x, c.y, flip);
-    const x = q.x, y = q.y;
-    const type = c.type;
-    const def = B.CREEPS[type];
-    const r = type === 'boss' ? 9.2 : type === 'swarm' ? 5.2 : 6.4;
-    const dk = '#261d14';
-    const lwOut = Math.max(1.1, r * 0.13);
-    const lwThin = Math.max(0.75, r * 0.08);
-
-    cx.save();
-    cx.lineCap = 'round';
-    cx.lineJoin = 'round';
-    ell(x + 0.5, y + r * 0.62, r * 0.94, r * 0.36, 'rgba(24,18,10,0.34)');
-
-    if (c.slowT > 0 && !def.unslowable) {
-      ell(x, y, r * 1.42, r * 1.4, 'rgba(159,216,255,0.28)', 'rgba(191,233,255,0.85)', 1.2);
-    }
-    if (c.acidT > 0) {
-      ell(x, y, r * 1.38, r * 1.35, 'rgba(140,235,56,0.22)', '#8be838', 1.1);
-    }
-    if (type === 'unstoppable') {
-      ell(x, y, r * 1.4, r * 1.34, 'rgba(255,198,56,0.2)', 'rgba(255,208,72,0.88)', 1.2);
-    } else if (type === 'regen') {
-      const pr = (t * 0.8 + c.id * 0.17) % 1;
-      ell(x, y, r * (1.05 + pr * 0.45), r * (1.0 + pr * 0.4), null, `rgba(120,235,120,${0.6 * (1 - pr)})`, 1.1);
-    }
-
+  function renderCreepBody(type, x, y, r, dk, lwOut, lwThin) {
     if (type === 'normal' || type === 'swarm') {
       drawGoblinChar(x, y, r, type === 'swarm' ? '#68b832' : '#59a628', dk, lwOut, lwThin, false);
     } else if (type === 'goblin') {
       drawGoblinChar(x, y, r, '#e6b422', '#5c3d06', lwOut, lwThin, true);
-      drawStar(x - r * 0.95, y - r * 0.72, r * 0.35 * (0.7 + 0.3 * Math.sin(t * 7)), '#fff5a8', '#8c5d04', 0.7);
     } else if (type === 'sprinter') {
       const col = '#7c7265';
       for (const [dx, dy] of [[-0.44, -0.45], [0.44, -0.45], [-0.42, 0.42], [0.42, 0.42]]) ell(x + dx * r, y + dy * r, r * 0.18, r * 0.22, '#4a4239', dk, lwThin * 0.8);
@@ -377,10 +384,6 @@ const Render = (function () {
       poly([[x - r * 1.12, y - r * 0.18], [x + r * 1.12, y - r * 0.18], [x + r * 1.04, y + r * 0.66], [x, y + r * 0.98], [x - r * 1.04, y + r * 0.66]], '#6b85a3', dk, lwOut);
       poly([[x - r * 0.9, y - r * 0.02], [x + r * 0.9, y - r * 0.02], [x + r * 0.84, y + r * 0.54], [x, y + r * 0.8], [x - r * 0.84, y + r * 0.54]], col, '#c8d6e6', lwThin);
       ell(x, y + r * 0.34, r * 0.2, r * 0.22, '#d9b148', dk, lwThin);
-      for (let i = 0; i < (c.shields || 0); i++) {
-        const a = t * 2.6 + i * (Math.PI / 2);
-        ell(x + Math.cos(a) * r * 1.32, y + Math.sin(a) * r * 1.15, r * 0.2, r * 0.2, '#78c9ff', '#ffffff', 0.7);
-      }
     } else if (type === 'regen') {
       const col = '#2e8564';
       cx.strokeStyle = dk; cx.lineWidth = Math.max(1.8, r * 0.24);
@@ -419,6 +422,65 @@ const Render = (function () {
       poly([[x - r * 0.4, y + r * 0.42], [x - r * 0.28, y + r * 0.96], [x - r * 0.12, y + r * 0.44]], '#faf3de', dk, lwThin);
       poly([[x + r * 0.4, y + r * 0.42], [x + r * 0.28, y + r * 0.96], [x + r * 0.12, y + r * 0.44]], '#faf3de', dk, lwThin);
     }
+  }
+
+  function getCreepSprite(type) {
+    if (CREEP_SPRITES[type]) return CREEP_SPRITES[type];
+    const SPR_SCALE = 3;
+    const r = type === 'boss' ? 9.2 : type === 'swarm' ? 5.2 : 6.4;
+    const sizeL = Math.ceil(r * 3.4);
+    const halfL = sizeL / 2;
+    const off = document.createElement('canvas');
+    off.width = Math.ceil(sizeL * SPR_SCALE);
+    off.height = Math.ceil(sizeL * SPR_SCALE);
+    const sctx = off.getContext('2d');
+    const prevCx = cx;
+    try {
+      cx = sctx;
+      cx.setTransform(SPR_SCALE, 0, 0, SPR_SCALE, 0, 0);
+      cx.lineCap = 'round';
+      cx.lineJoin = 'round';
+      ell(halfL + 0.5, halfL + r * 0.62, r * 0.94, r * 0.36, 'rgba(24,18,10,0.34)');
+      renderCreepBody(type, halfL, halfL, r, '#261d14', Math.max(1.1, r * 0.13), Math.max(0.75, r * 0.08));
+    } finally {
+      cx = prevCx;
+    }
+    return CREEP_SPRITES[type] = { cv: off, sizeL, halfL, r };
+  }
+
+  function drawCreep(c, t, flip) {
+    const wx = c.rx != null ? c.rx : c.x;
+    const wy = c.ry != null ? c.ry : c.y;
+    const q = toView(wx, wy, flip);
+    const x = q.x, y = q.y;
+    const type = c.type;
+    const def = B.CREEPS[type];
+    const spr = getCreepSprite(type);
+    const r = spr.r;
+
+    if (c.slowT > 0 && !def.unslowable) {
+      ell(x, y, r * 1.42, r * 1.4, 'rgba(159,216,255,0.28)', 'rgba(191,233,255,0.85)', 1.2);
+    }
+    if (c.acidT > 0) {
+      ell(x, y, r * 1.38, r * 1.35, 'rgba(140,235,56,0.22)', '#8be838', 1.1);
+    }
+    if (type === 'unstoppable') {
+      ell(x, y, r * 1.4, r * 1.34, 'rgba(255,198,56,0.2)', 'rgba(255,208,72,0.88)', 1.2);
+    } else if (type === 'regen') {
+      const pr = (t * 0.8 + c.id * 0.17) % 1;
+      ell(x, y, r * (1.05 + pr * 0.45), r * (1.0 + pr * 0.4), null, `rgba(120,235,120,${0.6 * (1 - pr)})`, 1.1);
+    }
+
+    cx.drawImage(spr.cv, x - spr.halfL, y - spr.halfL, spr.sizeL, spr.sizeL);
+
+    if (type === 'goblin') {
+      drawStar(x - r * 0.95, y - r * 0.72, r * 0.35 * (0.7 + 0.3 * Math.sin(t * 7)), '#fff5a8', '#8c5d04', 0.7);
+    } else if (type === 'shielded' && c.shields > 0) {
+      for (let i = 0; i < c.shields; i++) {
+        const a = t * 2.6 + i * (Math.PI / 2);
+        ell(x + Math.cos(a) * r * 1.32, y + Math.sin(a) * r * 1.15, r * 0.2, r * 0.2, '#78c9ff', '#ffffff', 0.7);
+      }
+    }
 
     if (c.burnT > 0) {
       ell(x + r * 0.45, y - r * 0.45, r * 0.26, r * 0.34, '#ff7d24');
@@ -438,7 +500,6 @@ const Render = (function () {
     cx.fillStyle = f > 0.5 ? '#6ad35a' : f > 0.25 ? '#f0c23a' : '#ef5a3c'; cx.fillRect(bx, by, bw * f, bh);
     const sx = bx - bh * 1.6, sy = by - bh * 0.35, sh = bh * 1.85;
     poly([[sx, sy], [sx + sh * 0.9, sy], [sx + sh * 0.9, sy + sh * 0.55], [sx + sh * 0.45, sy + sh], [sx, sy + sh * 0.55]], def.armorColor, '#1a120c', 0.9);
-    cx.restore();
   }
 
   // ---------- Потребление событий из симуляции ----------
@@ -471,6 +532,9 @@ const Render = (function () {
       else if (ev.kind === 'wave' && onSfx) onSfx('wave', ev);
       else if (ev.kind === 'gameover' && onSfx) onSfx('lose', ev);
     }
+    if (shots.length > 45) shots.splice(0, shots.length - 45);
+    if (bursts.length > 30) bursts.splice(0, bursts.length - 30);
+    if (floats.length > 25) floats.splice(0, floats.length - 25);
   }
 
   function advanceVfx(dt) {
@@ -491,29 +555,101 @@ const Render = (function () {
     return pts;
   }
 
+  function getTerrainCanvas(g, map, path, flip, W, H, dpr, sx, ox, oy) {
+    const key = `${g.mapId}:${flip ? 1 : 0}:${g.mode}:${W}:${H}:${dpr}:${bgReady ? 1 : 0}:${atlasReady ? 1 : 0}`;
+    if (terrainCache.cv && terrainCache.key === key) return terrainCache.cv;
+
+    if (!terrainCache.cv) {
+      terrainCache.cv = document.createElement('canvas');
+      terrainCache.ctx = terrainCache.cv.getContext('2d', { alpha: false }) || terrainCache.cv.getContext('2d');
+    }
+    const pw = Math.round(W * dpr);
+    const ph = Math.round(H * dpr);
+    if (terrainCache.cv.width !== pw || terrainCache.cv.height !== ph) {
+      terrainCache.cv.width = pw;
+      terrainCache.cv.height = ph;
+    }
+
+    const prevCx = cx;
+    try {
+      cx = terrainCache.ctx;
+      cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // 1. Лесной фон forest_bg.webp на весь этап
+      cx.fillStyle = '#1b2615';
+      cx.fillRect(0, 0, W, H);
+      if (bgReady) {
+        const iw = bgImg.naturalWidth || 420, ih = bgImg.naturalHeight || 460;
+        const scBg = Math.max(W / iw, H / ih);
+        cx.drawImage(bgImg, (W - iw * scBg) / 2, (H - ih * scBg) / 2, iw * scBg, ih * scBg);
+      }
+
+      cx.save();
+      cx.translate(ox, oy);
+      cx.scale(sx, sx);
+
+      // 2. Зелёный луг-остров
+      rr(4, 8, LW - 8, LH - 14, 20, '#4c3e26');
+      const gGrad = cx.createLinearGradient(4, 6, LW - 4, LH - 8);
+      gGrad.addColorStop(0, '#85b156');
+      gGrad.addColorStop(0.5, '#7ba74f');
+      gGrad.addColorStop(1, '#6f9845');
+      rr(4, 6, LW - 8, LH - 14, 18, gGrad, '#4c6e2f', 2);
+
+      // Травинки и белые цветочки
+      drawGrassTuft(15, 92, 22, '#5c8437', 1.1);
+      drawGrassTuft(LW - 15, 204, 22, '#5c8437', 1.1);
+      drawWildflower(42, 150, 18);
+      drawWildflower(LW - 42, 150, 18);
+      drawWildflower(44, 44, 16);
+      drawWildflower(LW - 44, 256, 16);
+
+      // 3. Песчаная дорога
+      drawSandRoad(path, map.roadW, flip);
+
+      // Каменные ворота спавна
+      const gatePos = toView(map.spawnPos.x, map.spawnPos.y, flip);
+      drawSprite('north_gate', cx, gatePos.x - 42, gatePos.y - 12, 84, 20);
+
+      // 4. Поля игроков (без подсветки selCell — она рисуется поверх динамически)
+      const myIdx = flip ? 1 : 0;
+      const otherIdx = 1 - myIdx;
+      const gMy = map.grids[myIdx];
+      const gOther = map.grids[otherIdx];
+      const myLabel = g.mode === 'coop' ? 'Ты' : 'Твоё поле';
+      const otherLabel = g.mode === 'coop' ? 'Друг' : 'Союзная зона';
+      drawGrid(gOther, otherLabel, '#3d7a36', g.mapId === 'circle' ? 46 : 44, flip, null);
+      drawGrid(gMy, myLabel, '#2e5aa8', g.mapId === 'circle' ? 254 : 256, flip, null);
+
+      // Линия стыка для карты «Общий круг»
+      if (g.mapId === 'circle') {
+        cx.save();
+        cx.setLineDash([5, 4]);
+        cx.strokeStyle = 'rgba(240, 198, 86, 0.9)';
+        cx.lineWidth = 1.6;
+        cx.beginPath(); cx.moveTo(46, 150); cx.lineTo(214, 150); cx.stroke();
+        cx.restore();
+      }
+
+      cx.restore();
+    } finally {
+      cx = prevCx;
+    }
+
+    terrainCache.key = key;
+    return terrainCache.cv;
+  }
+
   // ---------- Главный кадр ----------
   function draw(g, state, dt, onSfx) {
     if (!cv || !cx || !g) return;
     consumeEvents(g, state.myPlayer, onSfx);
     advanceVfx(dt);
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const W = cv.clientWidth || 360;
-    const H = cv.clientHeight || 520;
-    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
-      cv.width = Math.round(W * dpr);
-      cv.height = Math.round(H * dpr);
-    }
-    cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    // 1. Лесной фон forest_bg.webp на весь этап
-    cx.fillStyle = '#1b2615';
-    cx.fillRect(0, 0, W, H);
-    if (bgReady) {
-      const iw = bgImg.naturalWidth || 420, ih = bgImg.naturalHeight || 460;
-      const scBg = Math.max(W / iw, H / ih);
-      cx.drawImage(bgImg, (W - iw * scBg) / 2, (H - ih * scBg) / 2, iw * scBg, ih * scBg);
-    }
+    if (cssW <= 0 || cssH <= 0) syncCanvasSize();
+    const dpr = curDpr;
+    const W = cssW || 360;
+    const H = cssH || 520;
 
     // Масштаб игрового мира 260×300 по центру экрана
     const sx = Math.min((W - 8) / LW, (H - 8) / LH);
@@ -521,56 +657,34 @@ const Render = (function () {
     const oy = (H - LH * sx) / 2;
     viewBox = { sx, ox, oy, W, H };
 
-    cx.save();
-    cx.translate(ox, oy);
-    cx.scale(sx, sx);
-
     const map = B.MAPS[g.mapId] || B.MAPS.circle;
     const path = C.getPath(g.mapId);
     const flip = state.myPlayer === 1;
     const myIdx = state.myPlayer;
-    const otherIdx = 1 - myIdx;
-
-    // 2. Зелёный луг-остров
-    rr(4, 8, LW - 8, LH - 14, 20, '#4c3e26');
-    const gGrad = cx.createLinearGradient(4, 6, LW - 4, LH - 8);
-    gGrad.addColorStop(0, '#85b156');
-    gGrad.addColorStop(0.5, '#7ba74f');
-    gGrad.addColorStop(1, '#6f9845');
-    rr(4, 6, LW - 8, LH - 14, 18, gGrad, '#4c6e2f', 2);
-
-    // Травинки и белые цветочки
-    drawGrassTuft(15, 92, 22, '#5c8437', 1.1);
-    drawGrassTuft(LW - 15, 204, 22, '#5c8437', 1.1);
-    drawWildflower(42, 150, 18);
-    drawWildflower(LW - 42, 150, 18);
-    drawWildflower(44, 44, 16);
-    drawWildflower(LW - 44, 256, 16);
-
-    // 3. Песчаная дорога
-    drawSandRoad(path, map.roadW, flip);
-
-    // Каменные ворота спавна
-    const gatePos = toView(map.spawnPos.x, map.spawnPos.y, flip);
-    drawSprite('north_gate', cx, gatePos.x - 42, gatePos.y - 12, 84, 20);
-
-    // 4. Поля игроков (своё всегда снизу!)
     const gMy = map.grids[myIdx];
-    const gOther = map.grids[otherIdx];
-    const myLabel = g.mode === 'coop' ? 'Ты' : 'Твоё поле';
-    const otherLabel = g.mode === 'coop' ? 'Друг' : 'Союзная зона';
-    drawGrid(gOther, otherLabel, '#3d7a36', g.mapId === 'circle' ? 46 : 44, flip, null);
-    drawGrid(gMy, myLabel, '#2e5aa8', g.mapId === 'circle' ? 254 : 256, flip, state.selCell);
 
-    // Стык или центр «Восьмёрки»
-    if (g.mapId === 'circle') {
-      cx.save();
-      cx.setLineDash([5, 4]);
-      cx.strokeStyle = 'rgba(240, 198, 86, 0.9)';
-      cx.lineWidth = 1.6;
-      cx.beginPath(); cx.moveTo(46, 150); cx.lineTo(214, 150); cx.stroke();
-      cx.restore();
-    } else {
+    // 1. Блитим закэшированный фон, луг, дорогу, ворота и сетки одним drawImage
+    const tCv = getTerrainCanvas(g, map, path, flip, W, H, dpr, sx, ox, oy);
+    cx.setTransform(1, 0, 0, 1, 0, 0);
+    cx.drawImage(tCv, 0, 0);
+    cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    cx.save();
+    cx.translate(ox, oy);
+    cx.scale(sx, sx);
+
+    // Динамическая подсветка выбранной клетки
+    if (state.selCell) {
+      const cw = gMy.w / gMy.cols, ch = gMy.h / gMy.rows;
+      const wx = gMy.x + (state.selCell.col + 0.5) * cw;
+      const wy = gMy.y + (state.selCell.row + 0.5) * ch;
+      const q = toView(wx, wy, flip);
+      const pad = 1.8, szW = cw - pad * 2, szH = ch - pad * 2;
+      rr(q.x - szW / 2 - 0.5, q.y - szH / 2 - 0.5, szW + 1, szH + 1, 5, 'rgba(255, 252, 224, 0.32)', '#1d2a14', 2);
+    }
+
+    // Пульсирующий значок ×2 в центре «Восьмёрки»
+    if (g.mapId !== 'circle') {
       const cp = toView(130, 150, flip);
       const kp = 1 + Math.sin(g.time * 3.4) * 0.08;
       ell(cp.x, cp.y, 19 * kp, 19 * kp, 'rgba(240,189,46,0.24)', '#fff3a8', 1.4);
@@ -625,7 +739,7 @@ const Render = (function () {
       }
     }
 
-    // 7. Крипы
+    // 7. Крипы (закэшированные спрайты + лёгкие оверлеи)
     for (const c of g.creeps) drawCreep(c, g.time, flip);
 
     // 8. Вспышки
@@ -692,8 +806,9 @@ const Render = (function () {
     }
 
     // 10. Башни (настоящие спрайты)
+    const towerSz = Math.min(31, cellSize * 0.84);
     for (const tw of g.towers) {
-      drawTower({ ...tw, mapId: g.mapId }, Math.min(31, cellSize * 0.84), flip);
+      drawTower(tw, g.mapId, towerSz, flip);
     }
 
     // 11. Всплывающие +золото / КРИТ!
@@ -712,5 +827,5 @@ const Render = (function () {
     cx.restore();
   }
 
-  return { init, clearVfx, towerThumb, screenToCell, draw };
+  return { init, clearVfx, towerThumb, isAtlasReady: () => atlasReady, screenToCell, draw };
 })();

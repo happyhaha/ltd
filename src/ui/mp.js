@@ -8,6 +8,7 @@ const MP = (function () {
   let role = null; // 'host' | 'guest'
   let code = null;
   let mapId = 'circle';
+  let creepLimit = 80;
   let hooks = null;
   let retryTimer = null;
   let closed = false;
@@ -52,8 +53,8 @@ const MP = (function () {
       linked = true;
       if (role === 'host') {
         const seed = 1000 + Math.floor(Math.random() * 900000);
-        send({ t: 'start', mapId, seed, code });
-        if (hooks && hooks.onStart) hooks.onStart({ role: 'host', mapId, seed, code });
+        send({ t: 'start', mapId, seed, code, creepLimit });
+        if (hooks && hooks.onStart) hooks.onStart({ role: 'host', mapId, seed, code, creepLimit });
       }
       if (hooks && hooks.onStatus) hooks.onStatus('connected');
     });
@@ -61,13 +62,15 @@ const MP = (function () {
       if (conn !== c || !d || typeof d !== 'object') return;
       if (d.t === 'start' && role === 'guest') {
         mapId = d.mapId || 'circle';
-        if (hooks && hooks.onStart) hooks.onStart({ role: 'guest', mapId, seed: d.seed || 12345, code });
+        creepLimit = Number(d.creepLimit) || 80;
+        if (hooks && hooks.onStart) hooks.onStart({ role: 'guest', mapId, seed: d.seed || 12345, code, creepLimit });
       } else if (d.t === 'snap' && role === 'guest') {
         if (hooks && hooks.onSnap) hooks.onSnap(d.snap);
       } else if (d.t === 'cmd' && role === 'host') {
         if (hooks && hooks.onGuestCmd) hooks.onGuestCmd(d.act);
       } else if (d.t === 'restart' && role === 'guest') {
-        if (hooks && hooks.onRestart) hooks.onRestart(d.mapId, d.seed);
+        creepLimit = Number(d.creepLimit) || creepLimit;
+        if (hooks && hooks.onRestart) hooks.onRestart(d.mapId, d.seed, creepLimit);
       }
     });
     c.on('close', () => {
@@ -82,11 +85,12 @@ const MP = (function () {
     c.on('error', () => {});
   }
 
-  function hostRoom(chosenMap, desiredCode) {
+  function hostRoom(chosenMap, desiredCode, chosenLimit) {
     leave();
     closed = false;
     role = 'host';
     mapId = chosenMap || 'circle';
+    creepLimit = Number(chosenLimit) || 80;
     code = desiredCode || newCode();
 
     if (typeof Peer === 'undefined') {
@@ -102,7 +106,7 @@ const MP = (function () {
     }
 
     peer.on('open', () => {
-      if (hooks && hooks.onHostReady) hooks.onHostReady(code, mapId);
+      if (hooks && hooks.onHostReady) hooks.onHostReady(code, mapId, creepLimit);
     });
     peer.on('connection', c => {
       if (conn && conn.open) {
@@ -115,7 +119,7 @@ const MP = (function () {
       if (closed) return;
       if (e && e.type === 'unavailable-id') {
         // Редкое совпадение 4-значного кода — пробуем другой
-        hostRoom(mapId, newCode());
+        hostRoom(mapId, newCode(), creepLimit);
         return;
       }
       if (hooks && hooks.onError) hooks.onError('Ошибка сети: ' + (e.type || 'peer'));
@@ -185,10 +189,11 @@ const MP = (function () {
     return false;
   }
 
-  function sendRestart(newMapId, newSeed) {
+  function sendRestart(newMapId, newSeed, newLimit) {
     if (role === 'host') {
       mapId = newMapId;
-      send({ t: 'restart', mapId: newMapId, seed: newSeed });
+      creepLimit = Number(newLimit) || creepLimit;
+      send({ t: 'restart', mapId: newMapId, seed: newSeed, creepLimit });
     }
   }
 

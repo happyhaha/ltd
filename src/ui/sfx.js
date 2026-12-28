@@ -44,9 +44,7 @@ const SFX = (function () {
   }
 
   function ready() {
-    if (muted) return false;
-    const c = ensureCtx();
-    return !!(c && master && c.state !== 'closed');
+    return !!(!muted && ctx && master && ctx.state === 'running');
   }
 
   function throttle(key, ms) {
@@ -127,9 +125,12 @@ const SFX = (function () {
     try {
       localStorage.setItem(MUTE_KEY, muted ? '1' : '0');
     } catch (e) {}
-    if (!muted && ready()) {
-      const t = ctx.currentTime;
-      tone({ t, type: 'triangle', f0: 520, f1: 680, dur: 0.08, vol: 0.2, filter: 'lowpass', cutoff: 2000 });
+    if (!muted) {
+      ensureCtx();
+      if (ready()) {
+        const t = ctx.currentTime;
+        tone({ t, type: 'triangle', f0: 520, f1: 680, dur: 0.08, vol: 0.2, filter: 'lowpass', cutoff: 2000 });
+      }
     }
     return muted;
   }
