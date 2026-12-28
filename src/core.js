@@ -201,6 +201,7 @@ const Core = (function () {
       vortexDur: 0,
       vortexR: 0,
       vortexDps: 0,
+      minCd: 0.11,
       isAura: false,
     };
 
@@ -259,9 +260,13 @@ const Core = (function () {
         out.explodeR = 34 + s1 * 6;
         break;
       case 'lion':
-        out.stunDur = 1.1 + s0 * 0.22;
-        cd = 3.4 * Math.pow(0.90, s1);
-        out.spikeR = 38 + s2 * 8;
+        out.stunDur = Math.min(1.35, 0.75 + s0 * 0.12);
+        dmg += 18 + s0 * 35 + s2 * 20;
+        slowPct = Math.min(0.65, 0.40 + s1 * 0.04);
+        slowDur = 2.2 + Math.min(1.2, s1 * 0.15);
+        cd = Math.max(3.0, 4.2 * Math.pow(0.93, s1));
+        out.minCd = 3.0;
+        out.spikeR = Math.min(72, 38 + s2 * 6);
         break;
       case 'cm_nova':
         slowPct = Math.min(0.75, 0.45 + s0 * 0.05);
@@ -270,10 +275,11 @@ const Core = (function () {
         cd *= Math.pow(0.91, s2);
         break;
       case 'enigma':
-        out.vortexDur = 1.8 + s0 * 0.3;
-        out.vortexR = 44 + s1 * 7;
-        out.vortexDps = 18 + s0 * 6;
-        cd = 6.2 * Math.pow(0.90, s2);
+        out.vortexDur = Math.min(2.0, 1.4 + s0 * 0.12);
+        out.vortexR = Math.min(78, 42 + s1 * 6);
+        out.vortexDps = 22 + s0 * 14 + s2 * 10;
+        cd = Math.max(5.0, 6.4 * Math.pow(0.93, s2));
+        out.minCd = 5.0;
         break;
     }
 
@@ -303,7 +309,11 @@ const Core = (function () {
     dmg *= (1 + bestDmgAura + Math.min(0.4, extraDmg));
     const spdMul = 1 + bestSpdAura + Math.min(0.5, extraSpd);
     const cdrMul = Math.max(0.35, 1 - bestCdrAura);
-    cd = Math.max(0.11, (cd / spdMul) * cdrMul);
+    if (out.minCd > 0.11) {
+      cd = Math.max(out.minCd, cd * cdrMul);
+    } else {
+      cd = Math.max(0.11, (cd / spdMul) * cdrMul);
+    }
     range *= (1 + bestRangeAura);
     if (bestCritAura > 0) {
       out.critChance = Math.min(0.85, out.critChance + bestCritAura);
@@ -338,8 +348,43 @@ const Core = (function () {
   }
 
   function waveBaseHp(waveNum) {
-    // Плавный бесконечный рост: легко на старте, жёстко после 12–15 волны
-    return Math.round(48 * Math.pow(1.21, Math.max(0, waveNum - 1)) + waveNum * 12);
+    // Плавный бесконечный полиномиальный рост: без взрыва на 25+ волне
+    const w = Math.max(1, waveNum);
+    return Math.round(42 + w * 14 + Math.pow(w, 1.92) * 2.15);
+  }
+
+  function estimateTeamDps(g) {
+    if (!g || !g.towers || !g.towers.length) return 0;
+    let total = 0;
+    for (const tw of g.towers) {
+      if (tw.type === 'aura') continue;
+      const st = getTowerStats(tw, g.towers, g.mapId);
+      const avgHit = st.dmg * (1 + st.critChance * (st.critMul - 1));
+      const baseDps = avgHit / Math.max(0.1, st.cd);
+      let mult = 1;
+      if (tw.branchId === 'medusa') mult = st.targets * st.splitMul;
+      else if (tw.branchId === 'zeus') mult = 1 + (st.bounces - 1) * 0.65;
+      else if (tw.type === 'catapult') mult = 1.6;
+      else if (tw.branchId === 'lion' || tw.branchId === 'cm_nova') mult = 1.45;
+      let dps = baseDps * mult;
+      if (st.zoneDps > 0) dps += st.zoneDps * 1.4;
+      if (st.vortexDps > 0) dps += st.vortexDps * 1.4;
+      if (st.explodeDmg > 0) dps += (st.explodeDmg * 0.45) / Math.max(0.5, st.cd);
+      total += dps;
+    }
+    return total;
+  }
+
+  function effectiveWaveBaseHp(g, waveNum) {
+    const w = Math.max(1, waveNum);
+    const raw = waveBaseHp(w);
+    if (!g || w < 10 || !g.towers || !g.towers.length) return raw;
+    const curDps = estimateTeamDps(g);
+    const refDps = Math.max(curDps, (g.peakTeamDps || 0) * 0.85);
+    const maxTtk = 2.2 + Math.min(2.8, (w - 10) * 0.08);
+    const dpsCap = Math.round(refDps * maxTtk);
+    const floorHp = Math.round(raw * 0.45);
+    return Math.min(raw, Math.max(floorHp, dpsCap));
   }
 
   function waveBaseBounty(waveNum) {
@@ -376,6 +421,7 @@ const Core = (function () {
       mode,
       seed,
       creepLimit: clampCreepLimit(opts.creepLimit),
+      peakTeamDps: 0,
       _rngState: seed,
       _lastSnapEvId: 0,
       bag: [],
@@ -522,7 +568,7 @@ const Core = (function () {
     const def = B.CREEPS[type];
     const path = getPath(g.mapId);
     const d = dist != null ? dist : path.spawnDist;
-    const baseHp = waveBaseHp(Math.max(1, g.wave));
+    const baseHp = effectiveWaveBaseHp(g, Math.max(1, g.wave));
     const maxHp = Math.max(10, Math.round(baseHp * def.hpMul * (hpScale || 1)));
     const bounty = Math.max(2, Math.round(waveBaseBounty(Math.max(1, g.wave)) * def.bountyMul));
     const p = samplePath(path, d);
@@ -540,6 +586,7 @@ const Core = (function () {
       slowPct: 0,
       slowT: 0,
       stunT: 0,
+      stunImmT: 0,
       acidT: 0,
       acidShred: 0,
       causticT: 0,
@@ -549,18 +596,22 @@ const Core = (function () {
       burnT: 0,
       hitT: 0,
       holdT: 0,
+      holdImmT: 0,
+      holdAcc: 0,
     });
   }
 
   function startNextWave(g) {
     g.wave += 1;
+    g.peakTeamDps = Math.max(g.peakTeamDps || 0, estimateTeamDps(g));
     const kind = g.nextWaveKind || pickWaveKind(g, g.wave);
     const def = B.CREEPS[kind];
-    let count = def.count;
+    const waveCountMul = Math.min(3.2, 1 + Math.max(0, g.wave - 5) * 0.045);
+    let count;
     if (kind === 'boss') {
-      count = g.wave >= 20 ? 3 : g.wave >= 10 ? 2 : 1;
-    } else if (g.mode === 'coop') {
-      count = Math.round(count * 1.35);
+      count = g.wave >= 25 ? 3 : g.wave >= 10 ? 2 : 1;
+    } else {
+      count = Math.round(def.count * waveCountMul * (g.mode === 'coop' ? 1.35 : 1));
     }
     for (let i = 0; i < count; i++) g.spawnQueue.push(kind);
     if (g.wave % R.GOLD_GOBLIN_EVERY === 0) g.spawnQueue.push('goblin');
@@ -744,8 +795,15 @@ const Core = (function () {
         const snap = g.creeps.slice();
         for (const tg of snap) {
           if (Math.hypot(tg.x - primary.x, tg.y - primary.y) <= st.spikeR) {
-            tg.stunT = Math.max(tg.stunT, st.stunDur);
-            dealDamage(g, tg, st.dmg * 1.4, 'magic', tw.owner, {});
+            if ((tg.stunImmT || 0) <= 0) {
+              tg.stunT = Math.max(tg.stunT, st.stunDur);
+              tg.stunImmT = st.stunDur + 2.4;
+            }
+            if (!B.CREEPS[tg.type].unslowable) {
+              tg.slowPct = Math.max(tg.slowPct, st.slowPct);
+              tg.slowT = Math.max(tg.slowT, st.slowDur);
+            }
+            dealDamage(g, tg, st.dmg, 'magic', tw.owner, {});
           }
         }
       } else if (tw.branchId === 'enigma') {
@@ -794,7 +852,9 @@ const Core = (function () {
       if (g.spawnCd <= 0) {
         const type = g.spawnQueue.shift();
         spawnCreep(g, type);
-        g.spawnCd = type === 'swarm' ? R.SPAWN_INTERVAL * 0.48 : R.SPAWN_INTERVAL;
+        const baseCd = type === 'swarm' ? R.SPAWN_INTERVAL * 0.48 : R.SPAWN_INTERVAL;
+        const paceMul = g.spawnQueue.length > 16 ? Math.max(0.38, 16 / g.spawnQueue.length) : 1;
+        g.spawnCd = baseCd * paceMul;
       }
     }
 
@@ -816,10 +876,20 @@ const Core = (function () {
             c.acidShred = Math.max(c.acidShred, z.shred || 0.25);
             dealDamage(g, c, z.dps * dt, 'magic', z.owner, { isDot: true });
           } else if (z.kind === 'vortex') {
-            // Чёрная дыра удерживает даже неудержимых!
-            c.holdT = 0.16;
-            c.x += (z.x - c.x) * Math.min(1, dt * 3.8);
-            c.y += (z.y - c.y) * Math.min(1, dt * 3.8);
+            if ((c.holdImmT || 0) <= 0) {
+              c.holdT = 0.16;
+              c.holdAcc = (c.holdAcc || 0) + dt;
+              c.x += (z.x - c.x) * Math.min(1, dt * 3.8);
+              c.y += (z.y - c.y) * Math.min(1, dt * 3.8);
+              if (c.holdAcc >= 2.0) {
+                c.holdAcc = 0;
+                c.holdT = 0;
+                c.holdImmT = 3.2;
+              }
+            } else if (!B.CREEPS[c.type].unslowable) {
+              c.slowPct = Math.max(c.slowPct, 0.45);
+              c.slowT = Math.max(c.slowT, 0.4);
+            }
             dealDamage(g, c, z.dps * dt, 'magic', z.owner, { isDot: true });
           }
         }
@@ -833,11 +903,14 @@ const Core = (function () {
       const def = B.CREEPS[c.type];
       if (c.slowT > 0) { c.slowT -= dt; if (c.slowT <= 0) c.slowPct = 0; }
       if (c.stunT > 0) c.stunT -= dt;
+      if (c.stunImmT > 0) c.stunImmT -= dt;
       if (c.acidT > 0) { c.acidT -= dt; if (c.acidT <= 0) c.acidShred = 0; }
       if (c.causticT > 0) c.causticT -= dt;
       if (c.burnT > 0) c.burnT -= dt;
       if (c.hitT > 0) c.hitT -= dt;
       if (c.holdT > 0) c.holdT -= dt;
+      if (c.holdImmT > 0) c.holdImmT -= dt;
+      if (c.holdT <= 0 && c.holdAcc > 0) c.holdAcc = Math.max(0, c.holdAcc - dt * 0.5);
 
       // Регенерация (Жрецы и босс)
       if (def.regenPct > 0 && c.hp < c.maxHp) {
@@ -1009,6 +1082,9 @@ const Core = (function () {
     sellValue,
     getAuraSpec,
     getTowerStats,
+    waveBaseHp,
+    estimateTeamDps,
+    effectiveWaveBaseHp,
     creepWeight,
     newGame,
     towerAt,

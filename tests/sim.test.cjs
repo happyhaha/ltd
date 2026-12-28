@@ -209,4 +209,90 @@ test('Snapshot preserves creepLimit, filters incremental events, and predictGues
   assert(Number.isFinite(guest.creeps[0].rx) && Number.isFinite(guest.creeps[0].ry));
 });
 
+test('Lion (Подкоп) cannot perma-stun even with max upgrades, Octarine aura, and 3 towers', () => {
+  const g = Core.newGame({ mapId: 'circle', mode: 'solo', seed: 303, creepLimit: 200 });
+  g.players[0].gold = 99999;
+  for (let col = 0; col < 3; col++) {
+    const r = Core.applyAction(g, 0, { act: 'build', col, row: 0, type: 'control' });
+    Core.applyAction(g, 0, { act: 'upgrade', id: r.towerId });
+    Core.applyAction(g, 0, { act: 'upgrade', id: r.towerId });
+    Core.applyAction(g, 0, { act: 'branch', id: r.towerId, branchId: 'lion' });
+    g.towers[g.towers.length - 1].stats = [15, 15, 15];
+  }
+  const a = Core.applyAction(g, 0, { act: 'build', col: 1, row: 1, type: 'aura' });
+  Core.applyAction(g, 0, { act: 'upgrade', id: a.towerId });
+  Core.applyAction(g, 0, { act: 'upgrade', id: a.towerId });
+  Core.applyAction(g, 0, { act: 'branch', id: a.towerId, branchId: 'octarine' });
+  g.towers[g.towers.length - 1].stats = [15, 15, 15];
+
+  const st = Core.getTowerStats(g.towers[0], g.towers, g.mapId);
+  assert(st.stunDur <= 1.35, `stunDur too high: ${st.stunDur}`);
+  assert(st.cd >= 3.0, `lion cd too low: ${st.cd}`);
+
+  g.wave = 1;
+  g.waveTimer = 999;
+  Core.spawnCreep(g, 'normal', 200, 1000);
+  const c = g.creeps[0];
+  for (let i = 0; i < 200; i++) Core.step(g, 0.05); // 10 seconds
+  assert(c.traveled > 35, `creep got perma-stunned! traveled=${c.traveled}`);
+  assert(c.hp < c.maxHp, 'lion should deal damage');
+});
+
+test('Enigma (Дыра) caps duration/CD and grants hold immunity after 2s', () => {
+  const g = Core.newGame({ mapId: 'circle', mode: 'solo', seed: 404, creepLimit: 200 });
+  g.players[0].gold = 99999;
+  const r = Core.applyAction(g, 0, { act: 'build', col: 1, row: 0, type: 'control' });
+  Core.applyAction(g, 0, { act: 'upgrade', id: r.towerId });
+  Core.applyAction(g, 0, { act: 'upgrade', id: r.towerId });
+  Core.applyAction(g, 0, { act: 'branch', id: r.towerId, branchId: 'enigma' });
+  g.towers[0].stats = [15, 15, 15];
+
+  const a = Core.applyAction(g, 0, { act: 'build', col: 1, row: 1, type: 'aura' });
+  Core.applyAction(g, 0, { act: 'upgrade', id: a.towerId });
+  Core.applyAction(g, 0, { act: 'upgrade', id: a.towerId });
+  Core.applyAction(g, 0, { act: 'branch', id: a.towerId, branchId: 'octarine' });
+  g.towers[1].stats = [15, 15, 15];
+
+  const st = Core.getTowerStats(g.towers[0], g.towers, g.mapId);
+  assert(st.vortexDur <= 2.0, `vortexDur too high: ${st.vortexDur}`);
+  assert(st.cd >= 5.0, `enigma cd too low: ${st.cd}`);
+
+  g.wave = 1;
+  g.waveTimer = 999;
+  Core.spawnCreep(g, 'normal', 100, 1000);
+  const c = g.creeps[0];
+  g.zones.push({ kind: 'vortex', x: c.x, y: c.y, r: 90, dps: 1, t: 0, dur: 10, owner: 0 });
+  let sawImm = false;
+  for (let i = 0; i < 100; i++) {
+    Core.step(g, 0.05);
+    if (c.holdImmT > 0) sawImm = true;
+  }
+  assert(sawImm, 'creep must gain holdImmT after being held for 2s');
+  assert(c.traveled > 20, `creep must keep moving during hold immunity, traveled=${c.traveled}`);
+});
+
+test('Late-wave HP stays killable and Team-DPS soft cap prevents unkillable walls without sell exploit', () => {
+  const hp25 = Core.waveBaseHp(25);
+  const hp35 = Core.waveBaseHp(35);
+  assert(hp25 < 1800, `wave 25 raw HP too high: ${hp25}`);
+  assert(hp35 < 3000, `wave 35 raw HP too high: ${hp35}`);
+
+  const g = Core.newGame({ mapId: 'circle', mode: 'solo', seed: 505 });
+  g.players[0].gold = 9999;
+  const s = Core.applyAction(g, 0, { act: 'build', col: 0, row: 0, type: 'sniper' });
+  const dps = Core.estimateTeamDps(g);
+  assert(dps > 0);
+  const effLow = Core.effectiveWaveBaseHp(g, 25);
+  assert(effLow < hp25, 'low-DPS team should get softened HP');
+  assert(effLow >= Math.round(hp25 * 0.45), 'soft cap must respect 45% floor');
+
+  // Selling towers cannot lower HP below the peakTeamDps anchor
+  g.peakTeamDps = 400;
+  Core.applyAction(g, 0, { act: 'sell', id: s.towerId });
+  const r2 = Core.applyAction(g, 0, { act: 'build', col: 0, row: 0, type: 'sniper' });
+  const effAfterSell = Core.effectiveWaveBaseHp(g, 25);
+  assert(effAfterSell > effLow, `selling should not shrink HP below peak anchor: ${effAfterSell} vs ${effLow}`);
+  assert(r2.ok);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED!`);

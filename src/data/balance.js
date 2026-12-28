@@ -71,7 +71,7 @@ const BAL = (function () {
     TIER_SPD_MUL: [1, 1.12, 1.25],
     STAT_BASE_COST: 35,
     STAT_COST_STEP: 24,
-    STAT_COST_EXP: 1.18,
+    STAT_COST_EXP: 1.14,
   };
 
   const TOWERS = {
@@ -264,12 +264,12 @@ const BAL = (function () {
           short: 'Подкоп',
           ring: '#f0bd2e',
           hi: '#fff3a8',
-          desc: 'Шипы из земли оглушают линию крипов',
-          base: { stunDur: 1.1, spikeR: 38, cd: 3.4 },
+          desc: 'Краткий подкоп + замедление (без вечного стана)',
+          base: { stunDur: 0.75, slowPct: 0.40, slowDur: 2.2, spikeR: 38, cd: 4.2 },
           stats: [
-            { key: 'stun', label: 'Стан', delta: '+0.22с', baseCost: 36 },
-            { key: 'cd', label: 'Перезарядка', delta: '−10%', baseCost: 38 },
-            { key: 'radius', label: 'Длина/рад.', delta: '+8', baseCost: 32 },
+            { key: 'stun', label: 'Урон + стан', delta: '+35 / до 1.35с', baseCost: 36 },
+            { key: 'cd', label: 'КД + замедл.', delta: '−7% (≥3с) / +4%', baseCost: 38 },
+            { key: 'radius', label: 'Радиус + урон', delta: '+6 / +20', baseCost: 32 },
           ],
         },
         {
@@ -292,12 +292,12 @@ const BAL = (function () {
           short: 'Дыра',
           ring: '#c084fc',
           hi: '#f3e8ff',
-          desc: 'Стягивает толпу в одну точку на дороге',
-          base: { vortexDur: 1.8, vortexR: 44, vortexDps: 18, cd: 6.2 },
+          desc: 'Стягивает толпу на миг, затем тормозит',
+          base: { vortexDur: 1.4, vortexR: 42, vortexDps: 22, cd: 6.4 },
           stats: [
-            { key: 'dur', label: 'Удержание', delta: '+0.3с', baseCost: 40 },
-            { key: 'radius', label: 'Радиус', delta: '+7', baseCost: 34 },
-            { key: 'cd', label: 'Перезарядка', delta: '−10%', baseCost: 42 },
+            { key: 'dur', label: 'Урон + стяжка', delta: '+14/с / до 2с', baseCost: 40 },
+            { key: 'radius', label: 'Радиус', delta: '+6 (до 78)', baseCost: 34 },
+            { key: 'cd', label: 'Перезарядка', delta: '−7% (≥5с)', baseCost: 42 },
           ],
         },
       ],
@@ -382,8 +382,8 @@ const BAL = (function () {
       shields: 0, regenPct: 0, unslowable: false, splits: 0, armorColor: '#7c7265',
     },
     tank: {
-      id: 'tank', name: 'Големы', badge: '−40% физ.', pillCls: 'shield',
-      weight: 1, hpMul: 1.45, spd: 26, count: 8, bountyMul: 1.35, physResist: 0.40,
+      id: 'tank', name: 'Големы', badge: '−35% физ.', pillCls: 'shield',
+      weight: 1, hpMul: 1.45, spd: 26, count: 8, bountyMul: 1.35, physResist: 0.35,
       shields: 0, regenPct: 0, unslowable: false, splits: 0, armorColor: '#6e665b',
     },
     shielded: {
@@ -394,7 +394,7 @@ const BAL = (function () {
     regen: {
       id: 'regen', name: 'Жрецы', badge: 'Реген', pillCls: 'regen',
       weight: 1, hpMul: 1.15, spd: 33, count: 9, bountyMul: 1.25, physResist: 0,
-      shields: 0, regenPct: 0.045, unslowable: false, splits: 0, armorColor: '#2e8564',
+      shields: 0, regenPct: 0.025, unslowable: false, splits: 0, armorColor: '#2e8564',
     },
     unstoppable: {
       id: 'unstoppable', name: 'Берсерки', badge: 'Без льда', pillCls: 'unslow',
@@ -408,8 +408,8 @@ const BAL = (function () {
     },
     boss: {
       id: 'boss', name: 'Тролль-вожак', badge: 'Лимит ×10', pillCls: 'boss',
-      weight: 10, hpMul: 9.5, spd: 22, count: 1, bountyMul: 8.0, physResist: 0.15,
-      shields: 0, regenPct: 0.015, unslowable: false, splits: 0, armorColor: '#4c7a38',
+      weight: 10, hpMul: 7.5, spd: 22, count: 1, bountyMul: 8.0, physResist: 0.15,
+      shields: 0, regenPct: 0.008, unslowable: false, splits: 0, armorColor: '#4c7a38',
     },
     goblin: {
       id: 'goblin', name: 'Зол. гоблин', badge: 'Бонус +g', pillCls: 'haste',
