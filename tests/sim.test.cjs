@@ -338,9 +338,13 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
     }
   }
   let anonSeq = 1;
+  const peerOptsSeen = [];
   class MockPeer {
-    constructor(id) {
-      this.id = (typeof id === 'string' && id) ? id : ('guest-' + anonSeq++);
+    constructor(id, opts) {
+      const hasId = typeof id === 'string' && id;
+      this.id = hasId ? id : ('guest-' + anonSeq++);
+      this.opts = hasId ? (opts || {}) : (id || {});
+      peerOptsSeen.push(this.opts);
       this.disconnected = false;
       this.destroyed = false;
       this.handlers = {};
@@ -413,10 +417,11 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
     onStatus() {},
   });
 
-  // 1. Host opens room 4821
+  // 1. Host opens room 4821 without overriding PeerJS built-in TURN servers
   const roomCode = hostMP.hostRoom('circle', '4821', 80, 'normal');
   assert.strictEqual(roomCode, '4821');
   const hostPeer = registry.get('cooptd-v1-4821');
+  assert.strictEqual(hostPeer.opts.config, undefined, 'must NOT override PeerJS built-in TURN config');
   hostPeer.emit('open', hostPeer.id);
 
   // 2. Host switches to WhatsApp (peer disconnects), then returns via revive()
@@ -425,9 +430,12 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
   assert.strictEqual(hostMP.getCode(), '4821', 'room code must stay 4821 after WhatsApp return');
   assert.strictEqual(hostPeer.disconnected, false, 'host signaling must reconnect on revive');
 
-  // 3. Guest joins 4821 -> initial start fires once on both sides
+  // 3. Guest joins 4821 -> non-forced revive before open must NOT dial prematurely
   guestMP.joinRoom('4821');
   const guestPeer1 = Array.from(registry.values()).find(p => p.id.startsWith('guest-'));
+  assert.strictEqual(guestPeer1.opts.config, undefined, 'guest must keep PeerJS built-in TURN config');
+  guestMP.revive(false);
+  assert.strictEqual(guestPeer1.conns.length, 0, 'guest must wait for peer open before dialing');
   guestPeer1.emit('open', guestPeer1.id);
   assert.strictEqual(hostStarts, 1);
   assert.strictEqual(guestStarts, 1);
@@ -447,6 +455,7 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
   assert.strictEqual(guestStarts, 1, 'guest must NOT restart match on reconnect');
   assert.strictEqual(guestResumes, 1, 'guest must receive resume event');
   assert.strictEqual(resumedWave, 18, 'guest must resume directly at wave 18');
+  assert(peerOptsSeen.every(o => !o.config), 'no Peer instance may strip default TURN relays');
 
   hostMP.leave();
   guestMP.leave();

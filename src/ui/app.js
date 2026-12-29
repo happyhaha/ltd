@@ -77,7 +77,7 @@
     } else if (netBannerMode === 'guest_reconn') {
       el.innerHTML = `<span class="nb-tx">Связь прервалась — переподключаемся к ${MP.getCode() || ''}…</span><button type="button" class="nb-btn" id="nbRetry">Повторить</button>`;
       const b = $('nbRetry');
-      if (b) b.addEventListener('click', () => { MP.revive(); toast('Пробуем переподключиться…'); });
+      if (b) b.addEventListener('click', () => { MP.revive(true); toast('Пробуем переподключиться…'); });
     }
   }
 
@@ -779,7 +779,7 @@
         <button type="button" class="btn alt full" id="jCancel">Отмена</button>
       </div>
     `);
-    $('jRetry').addEventListener('click', () => { MP.revive(); toast('Ищем комнату ' + code + '…'); });
+    $('jRetry').addEventListener('click', () => { MP.revive(true); toast('Ищем комнату ' + code + '…'); });
     $('jCancel').addEventListener('click', () => { MP.leave(); showMenu(); });
   }
 
@@ -975,6 +975,9 @@
             toast('Связь прервалась — переподключаемся…', true, 2600);
           }
         }
+      } else if (st === 'connecting') {
+        const jl = $('jLead');
+        if (jl) jl.innerHTML = `Сервер найден — подключаемся к комнате <b>${MP.getCode() || ''}</b>…`;
       } else if (st === 'waiting') {
         const jl = $('jLead');
         if (jl) jl.innerHTML = `Ждём хоста в комнате <b>${MP.getCode() || ''}</b>… Если друг сейчас в мессенджере, игра начнётся сразу после его возврата в браузер.`;
