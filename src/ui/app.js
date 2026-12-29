@@ -1029,7 +1029,8 @@
           showRelicDraft();
         } else if (g.mode === 'coop') {
           snapAcc += dt;
-          if (snapAcc >= 0.07) {
+          const snapStep = MP.getTransport && MP.getTransport() === 'relay' ? 0.10 : 0.07;
+          if (snapAcc >= snapStep) {
             snapAcc = 0;
             sendHostSnap();
           }

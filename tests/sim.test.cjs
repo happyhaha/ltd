@@ -417,38 +417,45 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
     onStatus() {},
   });
 
-  // 1. Host opens room 4821 with working STUN + OpenRelay TURN (HMAC-SHA1 verified against Node crypto)
-  const crypto = require('crypto');
+  // 1. Host opens room 4821 with clean fast STUN config (no dead OpenRelay TURN) and persistent hostToken
   const roomCode = hostMP.hostRoom('circle', '4821', 80, 'normal');
   assert.strictEqual(roomCode, '4821');
   const hostPeer = registry.get('cooptd-v1-4821');
   const iceServers = hostPeer.opts.config && hostPeer.opts.config.iceServers;
-  assert(Array.isArray(iceServers) && iceServers.length >= 6, 'must configure STUN + OpenRelay TURN servers');
-  const turnEntry = iceServers.find(s => String(s.urls).includes('staticauth.openrelay.metered.ca'));
-  assert(turnEntry && turnEntry.username && turnEntry.credential, 'must include OpenRelay TURN entry');
-  const expectedCred = crypto.createHmac('sha1', 'openrelayprojectsecret').update(turnEntry.username).digest('base64');
-  assert.strictEqual(turnEntry.credential, expectedCred, 'pure-JS HMAC-SHA1 TURN credential must match Node crypto');
+  assert(Array.isArray(iceServers) && iceServers.length >= 2 && iceServers.length <= 5, 'must configure clean fast STUN servers');
+  assert(!iceServers.some(s => String(s.urls).includes('openrelay.metered.ca')), 'must NOT include dead OpenRelay TURN servers');
+  assert(typeof hostPeer.opts.token === 'string' && hostPeer.opts.token.length >= 6, 'host must pass a persistent session token');
+  const originalHostToken = hostPeer.opts.token;
   hostPeer.emit('open', hostPeer.id);
 
-  // 2. Host switches to WhatsApp (peer disconnects), then returns via revive()
-  hostPeer.disconnected = true;
+  // 2. Host returns from WhatsApp while zombie socket looks open -> recreates Peer with SAME hostToken (atomic takeover)
+  hostMP.revive(false);
+  const hostPeerAfterTakeover = registry.get('cooptd-v1-4821');
+  assert(hostPeerAfterTakeover && hostPeerAfterTakeover !== hostPeer, 'host revive must replace stale Peer socket');
+  assert.strictEqual(hostPeerAfterTakeover.opts.token, originalHostToken, 'host must reuse the exact same token for instant zombie takeover');
+  hostPeerAfterTakeover.emit('open', hostPeerAfterTakeover.id);
+
+  // 2b. Host peer disconnects cleanly, then reconnects via revive() preserving code
+  hostPeerAfterTakeover.disconnected = true;
   hostMP.revive();
   assert.strictEqual(hostMP.getCode(), '4821', 'room code must stay 4821 after WhatsApp return');
-  assert.strictEqual(hostPeer.disconnected, false, 'host signaling must reconnect on revive');
+  assert.strictEqual(hostPeerAfterTakeover.disconnected, false, 'host signaling must reconnect on revive');
+  hostPeerAfterTakeover.emit('open', hostPeerAfterTakeover.id);
 
   // 3. Guest joins 4821 -> non-forced revive before open must NOT dial prematurely
   guestMP.joinRoom('4821');
   const guestPeer1 = Array.from(registry.values()).find(p => p.id.startsWith('guest-'));
-  assert(guestPeer1.opts.config && guestPeer1.opts.config.iceServers.some(s => String(s.urls).includes('turns:')), 'guest must include TLS TURN relay');
   guestMP.revive(false);
   assert.strictEqual(guestPeer1.conns.length, 0, 'guest must wait for peer open before dialing');
   guestPeer1.emit('open', guestPeer1.id);
   assert.strictEqual(hostStarts, 1);
   assert.strictEqual(guestStarts, 1);
   assert.strictEqual(guestResumes, 0);
+  assert.strictEqual(hostMP.getTransport(), 'p2p');
+  assert.strictEqual(guestMP.getTransport(), 'p2p');
 
   // 4. Guest leaves browser mid-game (wave 18) and returns via revive()
-  guestMP.revive(); // tears down old conn if unlinked or pings; simulate actual drop:
+  guestMP.revive();
   const activeHostConn = registry.get('cooptd-v1-4821');
   assert(activeHostConn);
   guestPeer1.destroy();
@@ -461,7 +468,218 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
   assert.strictEqual(guestStarts, 1, 'guest must NOT restart match on reconnect');
   assert.strictEqual(guestResumes, 1, 'guest must receive resume event');
   assert.strictEqual(resumedWave, 18, 'guest must resume directly at wave 18');
-  assert(peerOptsSeen.every(o => o.config && o.config.iceServers.length >= 6), 'every Peer must carry STUN+TURN config');
+  assert(peerOptsSeen.every(o => o.config && o.config.iceServers.length >= 2), 'every Peer must carry STUN config');
+
+  hostMP.leave();
+  guestMP.leave();
+});
+
+test('MP automatically falls back to MQTT-over-WSS relay when WebRTC P2P ICE fails and handles large snapshots + resume', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  const mpCode = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'mp.js'), 'utf8');
+
+  // Minimal in-memory MQTT 3.1.1 broker over MockWebSocket (per broker URL)
+  const brokerSubs = new Map(); // url -> Map(topic -> Set(ws))
+  function parseMqttRemLen(buf, start) {
+    let mult = 1, val = 0, pos = start;
+    while (pos < buf.length) {
+      const b = buf[pos++];
+      val += (b & 0x7f) * mult;
+      if ((b & 0x80) === 0) return { val, pos };
+      mult *= 128;
+    }
+    return null;
+  }
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.binaryType = 'arraybuffer';
+      this.topics = new Set();
+      if (!brokerSubs.has(url)) brokerSubs.set(url, new Map());
+      // Open synchronously-ish via microtask? Call open on next tick helper or immediately via queue
+      pendingOpens.push(this);
+    }
+    _triggerOpen() {
+      if (this.readyState !== 0) return;
+      this.readyState = 1;
+      if (this.onopen) this.onopen({});
+    }
+    _deliver(u8) {
+      if (this.readyState !== 1 || !this.onmessage) return;
+      const copy = u8.slice();
+      this.onmessage({ data: copy.buffer });
+    }
+    send(data) {
+      if (this.readyState !== 1) return;
+      const buf = Buffer.from(data);
+      const type = buf[0] >> 4;
+      const lenInfo = parseMqttRemLen(buf, 1);
+      if (!lenInfo) return;
+      const p = lenInfo.pos;
+      if (type === 1) {
+        // CONNECT -> CONNACK (0x20, 0x02, 0x00, 0x00)
+        this._deliver(new Uint8Array([0x20, 0x02, 0x00, 0x00]));
+      } else if (type === 8) {
+        // SUBSCRIBE -> add topic + SUBACK
+        const pidHi = buf[p], pidLo = buf[p + 1];
+        const tLen = (buf[p + 2] << 8) | buf[p + 3];
+        const topic = buf.slice(p + 4, p + 4 + tLen).toString('utf8');
+        this.topics.add(topic);
+        const tMap = brokerSubs.get(this.url);
+        if (!tMap.has(topic)) tMap.set(topic, new Set());
+        tMap.get(topic).add(this);
+        this._deliver(new Uint8Array([0x90, 0x03, pidHi, pidLo, 0x00]));
+      } else if (type === 3) {
+        // PUBLISH -> forward raw packet to subscribers of this topic on same broker
+        const tLen = (buf[p] << 8) | buf[p + 1];
+        const topic = buf.slice(p + 2, p + 2 + tLen).toString('utf8');
+        const subs = brokerSubs.get(this.url).get(topic);
+        if (subs) {
+          for (const ws of subs) ws._deliver(new Uint8Array(buf));
+        }
+      } else if (type === 12) {
+        this._deliver(new Uint8Array([0xd0, 0x00]));
+      }
+    }
+    close() {
+      this.readyState = 3;
+      const tMap = brokerSubs.get(this.url);
+      if (tMap) {
+        for (const t of this.topics) {
+          const s = tMap.get(t);
+          if (s) s.delete(this);
+        }
+      }
+      if (this.onclose) this.onclose({});
+    }
+  }
+  const pendingOpens = [];
+  function flushWsOpens() {
+    while (pendingOpens.length) pendingOpens.shift()._triggerOpen();
+  }
+
+  // MockPeer where WebRTC connection never opens and ICE fails (simulating symmetric NAT / 4G CGNAT)
+  const failingPeers = [];
+  class FailingIceConn {
+    constructor(peerId) { this.peer = peerId; this.open = false; this.handlers = {}; }
+    on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
+    emit(ev, arg) { (this.handlers[ev] || []).forEach(fn => fn(arg)); }
+    close() { this.open = false; }
+  }
+  class FailingIcePeer {
+    constructor(id, opts) {
+      this.id = typeof id === 'string' ? id : 'guest-fail';
+      this.opts = typeof id === 'string' ? (opts || {}) : (id || {});
+      this.disconnected = false;
+      this.destroyed = false;
+      this.handlers = {};
+      this.lastConn = null;
+      failingPeers.push(this);
+    }
+    on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
+    emit(ev, arg) { (this.handlers[ev] || []).forEach(fn => fn(arg)); }
+    removeAllListeners() { this.handlers = {}; }
+    destroy() { this.destroyed = true; }
+    connect(targetId) {
+      this.lastConn = new FailingIceConn(targetId);
+      return this.lastConn;
+    }
+  }
+
+  // Track open sockets so we can simulate an iOS background WS drop on guestMP
+  const openSockets = [];
+  const origTrigger = MockWebSocket.prototype._triggerOpen;
+  MockWebSocket.prototype._triggerOpen = function () {
+    openSockets.push(this);
+    origTrigger.call(this);
+  };
+
+  function loadRelayMP(clock) {
+    const FakeDate = Object.assign(function (...a) { return new Date(...a); }, {
+      now: () => clock.now,
+    });
+    const ctx = {
+      Peer: FailingIcePeer,
+      WebSocket: MockWebSocket,
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      ArrayBuffer,
+      location: { href: 'https://example.com/', search: '' },
+      URLSearchParams,
+      history: { replaceState() {} },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      Date: FakeDate,
+      Math,
+    };
+    vm.runInNewContext(mpCode + '; this._MP = MP;', ctx);
+    return ctx._MP;
+  }
+
+  const clock = { now: 1_700_000_000_000 };
+  const hostMP = loadRelayMP(clock);
+  const guestMP = loadRelayMP(clock);
+  let hostStarts = 0, guestStarts = 0, guestResumes = 0, resumedWave = 0;
+  let lastSnap = null, lastCmd = null;
+
+  hostMP.init({
+    onHostReady() {},
+    onStart() { hostStarts += 1; },
+    getResumeSnap() { return { wave: 22, time: 410, pad: 'x'.repeat(3500) }; },
+    onGuestCmd(act) { lastCmd = act; },
+    onStatus() {},
+  });
+  guestMP.init({
+    onStart() { guestStarts += 1; },
+    onResume(cfg) { guestResumes += 1; resumedWave = cfg.snap.wave; },
+    onSnap(snap) { lastSnap = snap; },
+    onStatus() {},
+  });
+
+  // Host creates room 7319 and opens PeerJS -> passively subscribes to WSS relay
+  hostMP.hostRoom('eight', '7319', 80, 'hard');
+  failingPeers[0].emit('open', 'cooptd-v1-7319');
+  flushWsOpens();
+
+  // Guest joins 7319, PeerJS opens and dials, then WebRTC ICE fails -> automatic fallback to WSS relay!
+  guestMP.joinRoom('7319');
+  const guestPeer = failingPeers[1];
+  guestPeer.emit('open', guestPeer.id);
+  assert(guestPeer.lastConn, 'guest must attempt WebRTC P2P first');
+  guestPeer.lastConn.emit('iceStateChanged', 'checking');
+  guestPeer.lastConn.emit('iceStateChanged', 'failed');
+  flushWsOpens();
+
+  assert.strictEqual(hostStarts, 1, 'host must start match via WSS relay fallback');
+  assert.strictEqual(guestStarts, 1, 'guest must start match via WSS relay fallback');
+  assert.strictEqual(hostMP.getTransport(), 'relay');
+  assert.strictEqual(guestMP.getTransport(), 'relay');
+
+  // Verify large (>3KB, multi-byte MQTT Remaining Length) snapshot & guest command work over relay
+  hostMP.sendSnap({ wave: 5, big: 'A'.repeat(3800) });
+  assert(lastSnap && lastSnap.wave === 5 && lastSnap.big.length === 3800, 'large >3KB snapshot must round-trip intact over MQTT-WSS');
+  assert.strictEqual(guestMP.sendCmd({ act: 'build', col: 1, row: 2, type: 'mage' }), true);
+  assert(lastCmd && lastCmd.act === 'build' && lastCmd.type === 'mage', 'guest command must arrive at host over MQTT-WSS');
+
+  // Simulate mid-game guest WhatsApp background WS drop & revive -> must resume at wave 22!
+  clock.now += 6000;
+  for (const ws of openSockets) {
+    if (ws.topics.has('cooptd-ltd-v4/7319/h2g')) ws.close();
+  }
+  assert.strictEqual(guestMP.isConnected(), false, 'guest must detect dropped relay socket');
+  guestMP.revive(true);
+  flushWsOpens();
+
+  assert.strictEqual(hostStarts, 1, 'host must NOT restart match on relay reconnect');
+  assert.strictEqual(guestStarts, 1, 'guest must NOT restart match on relay reconnect');
+  assert.strictEqual(guestResumes, 1, 'guest must receive resume over relay');
+  assert.strictEqual(resumedWave, 22, 'guest must resume at wave 22 over relay');
 
   hostMP.leave();
   guestMP.leave();
