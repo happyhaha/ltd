@@ -727,17 +727,31 @@
     });
   }
 
+  function updateNetDiag(text, ver) {
+    const label = `${ver || MP.getNetVer()} · ${text || 'ожидание…'}`;
+    const hd = $('hDiag');
+    if (hd) {
+      hd.textContent = label;
+      hd.style.color = MP.isPeerReady() ? '#2f6e1e' : '#8a5a18';
+    }
+    const jd = $('jDiag');
+    if (jd) jd.textContent = label;
+  }
+
   function showHostWaiting(code, mapId, limit, diffId) {
     const lim = C.clampCreepLimit(limit != null ? limit : menuLimit);
     const dDef = B.DIFFICULTIES[diffId || menuDiff] || B.DIFFICULTIES.normal;
     const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+    const ready = MP.isPeerReady();
+    const diagText = `${MP.getNetVer()} · ${MP.getDiag() || (ready ? 'Комната в сети — ждём друга' : 'Подключаем комнату к серверу…')}`;
     showSheet(`
       <h2>Комната создана</h2>
       <p class="lead">Карта: <b>${B.MAPS[mapId].name}</b> · <b>${dDef.name}</b> · Лимит: <b>${lim}</b>. Можно смело свернуть браузер и скинуть код в WhatsApp — комната сохранится!</p>
       <div class="code-box">
         <div style="font-size:12px;color:var(--soft)">4 цифры для подключения</div>
         <div class="code-big">${code}</div>
-        <div class="stack" style="margin-top:6px">
+        <div id="hDiag" style="font-size:12px;font-weight:700;margin:2px 0 6px;color:${ready ? '#2f6e1e' : '#8a5a18'}">${diagText}</div>
+        <div class="stack" style="margin-top:4px">
           ${canShare ? '<button type="button" class="go full" id="hShareNative">Отправить другу (WhatsApp / др.)</button>' : ''}
           <div class="row-gap">
             <button type="button" class="btn full" id="hCopyCode">Скопировать код</button>
@@ -745,7 +759,10 @@
           </div>
         </div>
       </div>
-      <button type="button" class="btn alt full" id="hCancel">Отмена</button>
+      <div class="row-gap">
+        <button type="button" class="btn alt full" id="hRefresh">Обновить связь</button>
+        <button type="button" class="btn alt full" id="hCancel">Отмена</button>
+      </div>
     `);
     const shareNative = $('hShareNative');
     if (shareNative) {
@@ -767,13 +784,16 @@
       if (navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
       toast('Ссылка скопирована');
     });
+    $('hRefresh').addEventListener('click', () => { MP.revive(true); toast('Обновляем связь комнаты…'); });
     $('hCancel').addEventListener('click', () => { MP.leave(); showMenu(); });
   }
 
   function showJoining(code) {
+    const diagText = `${MP.getNetVer()} · ${MP.getDiag() || 'Шаг 1/3: подключение к серверу…'}`;
     showSheet(`
       <h2>Подключение...</h2>
       <p class="lead" id="jLead">Ищем комнату <b>${code}</b>. Если друг сейчас отправляет код в мессенджере — просто подожди, игра начнётся автоматически, как только он вернётся в браузер.</p>
+      <div id="jDiag" style="font-size:12px;font-weight:700;color:var(--soft);text-align:center;margin:-4px 0 10px;padding:6px 8px;border-radius:8px;background:rgba(42,29,18,.07)">${diagText}</div>
       <div class="stack">
         <button type="button" class="go full" id="jRetry">Попробовать сейчас</button>
         <button type="button" class="btn alt full" id="jCancel">Отмена</button>
@@ -982,6 +1002,9 @@
         const jl = $('jLead');
         if (jl) jl.innerHTML = `Ждём хоста в комнате <b>${MP.getCode() || ''}</b>… Если друг сейчас в мессенджере, игра начнётся сразу после его возврата в браузер.`;
       }
+    },
+    onDiag(text, ver) {
+      updateNetDiag(text, ver);
     },
     onError(msg) {
       toast(msg, true, 2600);

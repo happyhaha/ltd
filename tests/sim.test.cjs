@@ -417,11 +417,17 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
     onStatus() {},
   });
 
-  // 1. Host opens room 4821 without overriding PeerJS built-in TURN servers
+  // 1. Host opens room 4821 with working STUN + OpenRelay TURN (HMAC-SHA1 verified against Node crypto)
+  const crypto = require('crypto');
   const roomCode = hostMP.hostRoom('circle', '4821', 80, 'normal');
   assert.strictEqual(roomCode, '4821');
   const hostPeer = registry.get('cooptd-v1-4821');
-  assert.strictEqual(hostPeer.opts.config, undefined, 'must NOT override PeerJS built-in TURN config');
+  const iceServers = hostPeer.opts.config && hostPeer.opts.config.iceServers;
+  assert(Array.isArray(iceServers) && iceServers.length >= 6, 'must configure STUN + OpenRelay TURN servers');
+  const turnEntry = iceServers.find(s => String(s.urls).includes('staticauth.openrelay.metered.ca'));
+  assert(turnEntry && turnEntry.username && turnEntry.credential, 'must include OpenRelay TURN entry');
+  const expectedCred = crypto.createHmac('sha1', 'openrelayprojectsecret').update(turnEntry.username).digest('base64');
+  assert.strictEqual(turnEntry.credential, expectedCred, 'pure-JS HMAC-SHA1 TURN credential must match Node crypto');
   hostPeer.emit('open', hostPeer.id);
 
   // 2. Host switches to WhatsApp (peer disconnects), then returns via revive()
@@ -433,7 +439,7 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
   // 3. Guest joins 4821 -> non-forced revive before open must NOT dial prematurely
   guestMP.joinRoom('4821');
   const guestPeer1 = Array.from(registry.values()).find(p => p.id.startsWith('guest-'));
-  assert.strictEqual(guestPeer1.opts.config, undefined, 'guest must keep PeerJS built-in TURN config');
+  assert(guestPeer1.opts.config && guestPeer1.opts.config.iceServers.some(s => String(s.urls).includes('turns:')), 'guest must include TLS TURN relay');
   guestMP.revive(false);
   assert.strictEqual(guestPeer1.conns.length, 0, 'guest must wait for peer open before dialing');
   guestPeer1.emit('open', guestPeer1.id);
@@ -455,7 +461,7 @@ test('MP preserves host room code after background disconnect and resumes mid-ga
   assert.strictEqual(guestStarts, 1, 'guest must NOT restart match on reconnect');
   assert.strictEqual(guestResumes, 1, 'guest must receive resume event');
   assert.strictEqual(resumedWave, 18, 'guest must resume directly at wave 18');
-  assert(peerOptsSeen.every(o => !o.config), 'no Peer instance may strip default TURN relays');
+  assert(peerOptsSeen.every(o => o.config && o.config.iceServers.length >= 6), 'every Peer must carry STUN+TURN config');
 
   hostMP.leave();
   guestMP.leave();
