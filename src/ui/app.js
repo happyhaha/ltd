@@ -101,8 +101,9 @@
     else if (kind === 'upgrade' && SFX.upgrade) SFX.upgrade();
     else if (kind === 'sell' && SFX.sell) SFX.sell();
     else if (kind === 'wave' && SFX.waveStart) SFX.waveStart();
-    else if (kind === 'shoot' && SFX.shoot) SFX.shoot(ev && ev.kind === 'chain' ? 'mage' : 'crossbow');
+    else if (kind === 'shoot' && SFX.shoot) SFX.shoot((ev && ev.kind) || 'bolt');
     else if (kind === 'kill' && SFX.kill) SFX.kill();
+    else if (kind === 'win' && SFX.win) SFX.win();
     else if (kind === 'lose' && SFX.lose) SFX.lose();
   }
 

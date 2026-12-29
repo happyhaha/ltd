@@ -1,7 +1,7 @@
 // Процедурные звуки на Web Audio API (без внешних файлов).
 const SFX = (function () {
   'use strict';
-  const MUTE_KEY = 'zastava_mute';
+  const MUTE_KEY = 'cooptd_mute';
   let ctx = null;
   let master = null;
   let muted = false;
@@ -175,25 +175,17 @@ const SFX = (function () {
     if (!ready()) return;
     if (!throttle('shoot:' + type, 110)) return;
     const t = ctx.currentTime;
-    if (type === 'mg' || type === 'bank') {
-      tone({ t, type: 'triangle', f0: type === 'bank' ? 680 : 420, f1: 160, dur: 0.055, vol: 0.09, filter: 'lowpass', cutoff: 1800 });
-      noise({ t, dur: 0.025, filter: 'highpass', f0: 1900, vol: 0.04 });
-    } else if (type === 'water' || type === 'oil' || type === 'glue' || type === 'acid') {
-      const f0 = type === 'water' ? 640 : type === 'acid' ? 520 : 280;
-      tone({ t, type: 'sine', f0, f1: f0 * 0.48, dur: 0.09, vol: 0.085, filter: 'bandpass', cutoff: 950, q: 1.5 });
-      noise({ t, dur: 0.055, filter: 'bandpass', f0: type === 'water' ? 1400 : 750, vol: 0.05 });
-    } else if (type === 'flame') {
-      noise({ t, dur: 0.14, filter: 'bandpass', f0: 520, f1: 240, vol: 0.09 });
-      tone({ t, type: 'sawtooth', f0: 120, f1: 72, dur: 0.12, vol: 0.06, filter: 'lowpass', cutoff: 340 });
-    } else if (type === 'shock') {
+    if (type === 'bolt') {
+      tone({ t, type: 'triangle', f0: 760, f1: 180, dur: 0.08, vol: 0.11, filter: 'lowpass', cutoff: 2200 });
+      noise({ t, dur: 0.035, filter: 'highpass', f0: 1600, vol: 0.045 });
+    } else if (type === 'rock') {
+      tone({ t, type: 'sine', f0: 150, f1: 50, dur: 0.14, vol: 0.16, filter: 'lowpass', cutoff: 380 });
+      noise({ t, dur: 0.08, filter: 'lowpass', f0: 440, f1: 150, vol: 0.08 });
+    } else if (type === 'orb') {
+      tone({ t, type: 'sine', f0: 560, f1: 280, dur: 0.09, vol: 0.09, filter: 'bandpass', cutoff: 1000, q: 1.4 });
+    } else if (type === 'chain') {
       tone({ t, type: 'sawtooth', f0: 1180, f1: 360, dur: 0.08, vol: 0.08, filter: 'bandpass', cutoff: 1600, q: 2.0 });
       noise({ t, dur: 0.04, filter: 'highpass', f0: 2600, vol: 0.045 });
-    } else if (type === 'sniper') {
-      tone({ t, type: 'triangle', f0: 820, f1: 110, dur: 0.12, vol: 0.15, filter: 'lowpass', cutoff: 2600 });
-      noise({ t, dur: 0.06, filter: 'highpass', f0: 1200, vol: 0.07 });
-    } else if (type === 'bomb') {
-      tone({ t, type: 'sine', f0: 140, f1: 48, dur: 0.15, vol: 0.18, filter: 'lowpass', cutoff: 360 });
-      noise({ t, dur: 0.09, filter: 'lowpass', f0: 440, f1: 150, vol: 0.09 });
     }
   }
 
@@ -204,15 +196,6 @@ const SFX = (function () {
     // Мягкий звон монетки
     tone({ t, type: 'sine', f0: 1046.5, f1: 1318.5, dur: 0.09, vol: 0.11 });
     tone({ t: t + 0.035, type: 'sine', f0: 1568, dur: 0.11, vol: 0.06 });
-  }
-
-  function leak() {
-    if (!ready()) return;
-    if (!throttle('leak', 350)) return;
-    const t = ctx.currentTime;
-    // Низкий предупредительный двойной импульс
-    tone({ t, type: 'sawtooth', f0: 165, f1: 120, dur: 0.11, vol: 0.14, filter: 'lowpass', cutoff: 420 });
-    tone({ t: t + 0.13, type: 'sawtooth', f0: 140, f1: 98, dur: 0.15, vol: 0.16, filter: 'lowpass', cutoff: 380 });
   }
 
   function win() {
@@ -238,5 +221,5 @@ const SFX = (function () {
     tone({ t: t + 0.34, type: 'sine', f0: 146.83, dur: 0.52, vol: 0.16 });
   }
 
-  return { isMuted, toggleMute, unlock, build, upgrade, sell, waveStart, shoot, kill, leak, win, lose };
+  return { isMuted, toggleMute, unlock, build, upgrade, sell, waveStart, shoot, kill, win, lose };
 })();

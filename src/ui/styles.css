@@ -39,7 +39,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
   #app{box-shadow:0 0 40px rgba(0,0,0,.55)}
 }
 
-/* Тёмно-лесная 2-строчная шапка (из раннего дизайна LTD) */
+/* Тёмно-лесная 2-строчная шапка */
 header{
   position:relative;
   padding:6px 8px 7px;

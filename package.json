@@ -2,13 +2,11 @@
   "name": "coop-circle-td",
   "version": "0.2.0",
   "private": true,
-  "description": "Кооп TD на двоих — бесконечная оборона на круге и восьмёрке",
+  "description": "Зелёная Оборона — соло и кооп Tower Defense на 2 карты (30 волн + Овертайм)",
   "scripts": {
     "build": "node scripts/build.cjs",
     "test": "node tests/sim.test.cjs",
-    "balance": "node scripts/balance.cjs",
-    "docs": "node scripts/design.cjs",
-    "strategies": "node scripts/strategies.cjs"
+    "balance": "node scripts/balance.cjs"
   },
   "devDependencies": {
     "peerjs": "1.5.4"

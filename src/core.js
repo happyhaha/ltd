@@ -7,17 +7,6 @@ const Core = (function () {
   const B = typeof BAL !== 'undefined' ? BAL : require('./data/balance.js');
   const R = B.RULES;
 
-  function mulberry32(seed) {
-    let a = (seed >>> 0) || 12345;
-    return function () {
-      a |= 0;
-      a = (a + 0x6d2b79f5) | 0;
-      let t = Math.imul(a ^ (a >>> 15), 1 | a);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
   function shuffleArr(arr, randFn) {
     const out = arr.slice();
     for (let i = out.length - 1; i > 0; i--) {
@@ -936,7 +925,7 @@ const Core = (function () {
   function startNextWave(g) {
     g.wave += 1;
 
-    // Реликвия «Военная казна»: +12% к текущему золоту (до +120g) в начале волны
+    // Реликвия Philosopher's Stone: +12% к текущему золоту (до +120g) в начале волны
     if (g.wave >= 2 && hasRelic(g, 'gold_interest')) {
       const pCount = g.mode === 'coop' ? 2 : 1;
       for (let i = 0; i < pCount; i++) {
@@ -1020,7 +1009,7 @@ const Core = (function () {
     meta = meta || {};
     const def = B.CREEPS[c.type];
 
-    // Щиты (как Refraction): удар снимает 1 слой (или 2 с реликвией Пробой щитов / чистым критом)
+    // Щиты (как Refraction): удар снимает 1 слой (или 2 с реликвией Desolator / чистым критом)
     if (c.shields > 0 && !meta.isDot) {
       let strip = hasRelic(g, 'shield_breaker') ? 2 : 1;
       if (meta.pureCrit) strip += 1;
@@ -1048,17 +1037,17 @@ const Core = (function () {
       dmg *= (1 + c.vulnPct);
     }
 
-    // Реликвия «Хрупкий лёд»: +22% урона по замедленным / оглушённым / в воронке
+    // Реликвия Shiva's Guard: +22% урона по замедленным / оглушённым / в воронке
     if (hasRelic(g, 'frost_vuln') && (c.slowT > 0 || c.stunT > 0 || c.holdT > 0)) {
       dmg *= 1.22;
     }
 
-    // Реликвия «Охотник на титанов»: +30% урона по боссам и мини-боссам
+    // Реликвия Divine Rapier: +30% урона по боссам и мини-боссам
     if (hasRelic(g, 'boss_slayer') && def.isBoss) {
       dmg *= 1.30;
     }
 
-    // Реликвия «Тайный ожог»: маг. попадания сжигают +1.2% текущего HP
+    // Реликвия Dagon: маг. попадания сжигают +1.2% текущего HP
     if (!meta.isDot && !meta.noRelicBurn && dmgType === 'magic' && hasRelic(g, 'arcane_burn')) {
       dmg += c.hp * 0.012;
     }
@@ -1076,7 +1065,7 @@ const Core = (function () {
 
     if (meta.isCrit) {
       pushEvent(g, { kind: 'crit', x: c.x, y: c.y, r: meta.pureCrit ? 16 : 13 });
-      // Реликвия «Осколочный крит»: криты бьют 35% по площади
+      // Реликвия Battle Fury: криты бьют 35% по площади
       if (!meta.noCritSplash && hasRelic(g, 'crit_splash')) {
         const snap = g.creeps.slice();
         for (const other of snap) {
@@ -1117,7 +1106,7 @@ const Core = (function () {
         }
       }
 
-      // Едкий финал (Sand King): взрыв при смерти (+ цепное заражение с Аганимом!)
+      // Caustic Finale (Sand King): взрыв при смерти (+ цепное заражение с Аганимом!)
       if (c.causticT > 0 && (c.causticDmg > 0 || c.causticHpPct > 0)) {
         const burstDmg = c.causticDmg + Math.round(c.maxHp * (c.causticHpPct || 0));
         pushEvent(g, { kind: 'burst', x: c.x, y: c.y, r: c.causticR, bkind: 'acid' });
@@ -1170,7 +1159,7 @@ const Core = (function () {
     tw.shots = (tw.shots || 0) + 1;
     tw._nextCdMul = 1;
 
-    // Пыл битвы (Troll Warlord)
+    // Fervor (Troll)
     if (tw.branchId === 'troll') {
       if (st.keepFervor || tw.lastTargetId === primary.id) tw.fervor = Math.min(24, (tw.fervor || 0) + 1);
       else tw.fervor = Math.max(1, Math.floor((tw.fervor || 0) * 0.5));
@@ -1215,7 +1204,7 @@ const Core = (function () {
         if (Math.hypot(tg.x - primary.x, tg.y - primary.y) <= st.splashR) {
           const crit = rollCrit();
           dealDamage(g, tg, st.dmg * (crit ? st.critMul : 1), 'phys', tw.owner, { isCrit: crit });
-          // Аганим Авиаудара: двойной залп + замедление
+          // Аганим Call Down: двойной залп + замедление
           if (st.doubleSalvo && tg.hp > 0) {
             if (!B.CREEPS[tg.type].unslowable) {
               tg.slowPct = Math.max(tg.slowPct, 0.35);
@@ -1383,7 +1372,7 @@ const Core = (function () {
       }
     }
 
-    // 2. Зоны на дороге (Макропир, Кислотный туман, Чёрная дыра)
+    // 2. Зоны на дороге (Macropyre, Acid Spray, Black Hole)
     for (let i = g.zones.length - 1; i >= 0; i--) {
       const z = g.zones[i];
       z.t += dt;
@@ -1526,7 +1515,7 @@ const Core = (function () {
     }
   }
 
-  // ---------- Сериализация снимка для PeerJS ----------
+  // ---------- Сериализация снимка для кооп-синхронизации ----------
   function exportSnapshot(g, sinceEvId) {
     const events = sinceEvId != null
       ? g.events.filter(e => e.id > sinceEvId).slice(-24)
@@ -1663,7 +1652,6 @@ const Core = (function () {
     clampCreepLimit,
     hasRelic,
     getDifficulty,
-    buildPath,
     getPath,
     samplePath,
     cellCenter,
@@ -1692,7 +1680,6 @@ const Core = (function () {
     predictGuest,
     exportSnapshot,
     applySnapshot,
-    mulberry32,
   };
 })();
 

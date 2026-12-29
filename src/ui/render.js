@@ -1,5 +1,5 @@
 // Отрисовка поля, настоящих спрайтов башен (atlas.webp), лесного фона (forest_bg.webp),
-// солнечного зелёного луга, песчаной дороги, 10 живых крипов-персонажей и эффектов спеллов.
+// солнечного зелёного луга, песчаной дороги, живых крипов и боссов и эффектов спеллов.
 const Render = (function () {
   'use strict';
   const C = Core, B = C.BAL;
@@ -19,9 +19,6 @@ const Render = (function () {
   let onReadyCb = null;
   const RECTS = (typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.rects) ? ATLAS_DATA.rects : {};
   const SPELL_RECTS = (typeof ATLAS_DATA !== 'undefined' && ATLAS_DATA.spellRects) ? ATLAS_DATA.spellRects : {};
-  const SPRITE_CROPS = {
-    north_gate: [4, 8, 353, 75],
-  };
   const ICONS = {};
   const SPELL_ICONS = {};
 
@@ -113,9 +110,7 @@ const Render = (function () {
   function drawSprite(key, ctx, x, y, w, h) {
     const r = RECTS[key];
     if (!r || !atlasReady || !atlasImg) return false;
-    const c = SPRITE_CROPS[key];
-    if (c) ctx.drawImage(atlasImg, r[0] + c[0], r[1] + c[1], c[2], c[3], x, y, w, h);
-    else ctx.drawImage(atlasImg, r[0], r[1], r[2], r[3], x, y, w, h);
+    ctx.drawImage(atlasImg, r[0], r[1], r[2], r[3], x, y, w, h);
     return true;
   }
 
@@ -338,7 +333,7 @@ const Render = (function () {
       ell(x, by, s * 0.64 * pulse, s * 0.50 * pulse, null, 'rgba(255, 224, 102, 0.72)', Math.max(1.1, s * 0.032));
     }
 
-    // Кольцо уровня / ветки (drawTowerRim)
+    // Кольцо уровня / ветки
     if (tw.tier >= 2 || br) {
       const uc = tw.awakened ? '#5ee7ff' : (br ? br.ring : (tw.tier === 3 ? '#f0bd2e' : '#dfe8f0'));
       const rx = s * 0.44, ry = s * 0.34, by = y + s * 0.08;
@@ -609,7 +604,7 @@ const Render = (function () {
       else if ((ev.kind === 'upgrade' || ev.kind === 'branch' || ev.kind === 'stat' || ev.kind === 'relic' || ev.kind === 'awaken') && onSfx) onSfx('upgrade', ev);
       else if (ev.kind === 'sell' && onSfx) onSfx('sell', ev);
       else if (ev.kind === 'wave' && onSfx) onSfx('wave', ev);
-      else if (ev.kind === 'victory' && onSfx) onSfx('upgrade', ev);
+      else if (ev.kind === 'victory' && onSfx) onSfx('win', ev);
       else if (ev.kind === 'gameover' && onSfx) onSfx('lose', ev);
     }
     if (shots.length > 45) shots.splice(0, shots.length - 45);
