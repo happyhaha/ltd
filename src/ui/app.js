@@ -411,7 +411,7 @@
           ? `<img class="spell-ico ${selTower.awakened ? 'aw' : ''}" src="${sIco}" alt="">`
           : (thumb ? `<img src="${thumb}" alt="">` : '');
         const pillHtml = selTower.awakened
-          ? '<span class="pts-pill aw">АГАНИМ</span>'
+          ? '<span class="pts-pill aw">AGHANIM</span>'
           : `<span class="pts-pill ${ptsFull ? 'full' : ''}">${ptsFull ? 'MAX' : `${pts}/${R.MAX_TOWER_POINTS}`}</span>`;
 
         let bodyHtml = '';
@@ -420,7 +420,7 @@
             <div class="agh-banner">
               ${aghIco ? `<img class="spell-ico aw" src="${aghIco}" alt="">` : ''}
               <div>
-                <b>Скипетр Аганима активен</b>
+                <b>Aghanim's Scepter активен</b>
                 <small>${br.aghanim || br.desc}</small>
               </div>
             </div>
@@ -430,7 +430,7 @@
             <button type="button" class="agh-btn" id="bAwaken" ${pMe.gold < awCost ? 'disabled' : ''}>
               ${aghIco ? `<img class="spell-ico" src="${aghIco}" alt="">` : ''}
               <div class="agh-tx">
-                <b>Скипетр Аганима (Пробуждение)</b>
+                <b>Aghanim's Scepter</b>
                 <small>${br.aghanim || 'Супер-усиление башни'}</small>
               </div>
               <span class="agh-cost">${ICO.coin}${awCost}</span>
@@ -574,7 +574,9 @@
     if (!relicIds || !relicIds.length) return '';
     return `<div class="relic-tags">${relicIds.map(id => {
       const r = B.RELIC_MAP[id];
-      return r ? `<span class="relic-tag">✦ ${r.short}</span>` : '';
+      if (!r) return '';
+      const ico = Render.spellThumb(r.id);
+      return `<span class="relic-tag">${ico ? `<img src="${ico}" alt="">` : '✦ '}${r.short}</span>`;
     }).join('')}</div>`;
   }
 
@@ -585,16 +587,20 @@
     relicModalKey = key;
     showSheet(`
       <span class="rec-badge">Босс повержен!</span>
-      <h2>Выбери реликвию</h2>
+      <h2>Выбери артефакт</h2>
       <p class="lead">Действует до конца забега на все башни${g.mode === 'coop' ? ' обоих игроков' : ''}.</p>
       <div class="relic-list">
         ${g.relicChoices.map(id => {
           const r = B.RELIC_MAP[id];
           if (!r) return '';
+          const ico = Render.spellThumb(r.id);
           return `
             <button type="button" class="relic-card" data-pick-relic="${r.id}">
-              <b>✦ ${r.name}</b>
-              <small>${r.desc}</small>
+              ${ico ? `<img class="rel-ico" src="${ico}" alt="">` : ''}
+              <div class="rel-tx">
+                <b>${r.name}</b>
+                <small>${r.desc}</small>
+              </div>
             </button>
           `;
         }).join('')}
@@ -608,13 +614,14 @@
   function showActiveRelics() {
     if (!g || !g.relics || !g.relics.length) return;
     showSheet(`
-      <h2>Реликвии забега</h2>
+      <h2>Артефакты забега</h2>
       <p class="lead">Собрано: ${g.relics.length} из 5 · Сложность: <b>${C.getDifficulty(g).name}</b></p>
       <div class="relic-list">
         ${g.relics.map(id => {
           const r = B.RELIC_MAP[id];
           if (!r) return '';
-          return `<div class="relic-card"><b>✦ ${r.name}</b><small>${r.desc}</small></div>`;
+          const ico = Render.spellThumb(r.id);
+          return `<div class="relic-card">${ico ? `<img class="rel-ico" src="${ico}" alt="">` : ''}<div class="rel-tx"><b>${r.name}</b><small>${r.desc}</small></div></div>`;
         }).join('')}
       </div>
       <div class="stack" style="margin-top:12px">

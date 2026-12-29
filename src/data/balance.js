@@ -132,8 +132,8 @@ const BAL = (function () {
       branches: [
         {
           id: 'pa_crit',
-          name: 'Удар милосердия',
-          short: 'Удар милосердия',
+          name: 'Coup de Grace',
+          short: 'Coup de Grace',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Сокрушительный крит и добивание боссов',
@@ -147,8 +147,8 @@ const BAL = (function () {
         },
         {
           id: 'troll',
-          name: 'Пыл битвы',
-          short: 'Пыл битвы',
+          name: 'Fervor',
+          short: 'Fervor',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Разгон скорости по цели и сбивание щитов',
@@ -162,8 +162,8 @@ const BAL = (function () {
         },
         {
           id: 'medusa',
-          name: 'Раздельный выстрел',
-          short: 'Разд. выстрел',
+          name: 'Split Shot',
+          short: 'Split Shot',
           ring: '#c084fc',
           hi: '#f3e8ff',
           desc: 'Веер болтов сразу по нескольким целям',
@@ -192,8 +192,8 @@ const BAL = (function () {
       branches: [
         {
           id: 'macropyre',
-          name: 'Макропир',
-          short: 'Макропир',
+          name: 'Macropyre',
+          short: 'Macropyre',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Полоса огня: жжёт толпу и режет реген −75%',
@@ -207,8 +207,8 @@ const BAL = (function () {
         },
         {
           id: 'calldown',
-          name: 'Авиаудар',
-          short: 'Авиаудар',
+          name: 'Call Down',
+          short: 'Call Down',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Мощный обстрел по широкой зоне',
@@ -222,8 +222,8 @@ const BAL = (function () {
         },
         {
           id: 'acidspray',
-          name: 'Кислотный туман',
-          short: 'Кислот. туман',
+          name: 'Acid Spray',
+          short: 'Acid Spray',
           ring: '#8be838',
           hi: '#e8ffc2',
           desc: 'Срезает броню в минус (до −45%) и режет реген',
@@ -251,8 +251,8 @@ const BAL = (function () {
       branches: [
         {
           id: 'zeus',
-          name: 'Цепная молния',
-          short: 'Цепная молния',
+          name: 'Arc Lightning',
+          short: 'Arc Lightning',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Цепь молний прыгает по всей толпе',
@@ -266,8 +266,8 @@ const BAL = (function () {
         },
         {
           id: 'lina',
-          name: 'Клинок Лагуны',
-          short: 'Клинок Лагуны',
+          name: 'Laguna Blade',
+          short: 'Laguna Blade',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Удар по самому жирному + ожог % текущего HP',
@@ -281,8 +281,8 @@ const BAL = (function () {
         },
         {
           id: 'sandking',
-          name: 'Едкий финал',
-          short: 'Едкий финал',
+          name: 'Caustic Finale',
+          short: 'Caustic Finale',
           ring: '#96f23d',
           hi: '#eaffcc',
           desc: 'Яд режет реген; смерть взрывает соседей (% HP)',
@@ -312,8 +312,8 @@ const BAL = (function () {
       branches: [
         {
           id: 'lion',
-          name: 'Земляной шип',
-          short: 'Земляной шип',
+          name: 'Earth Spike',
+          short: 'Earth Spike',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Подкоп по зоне + замедление (без вечного стана)',
@@ -327,8 +327,8 @@ const BAL = (function () {
         },
         {
           id: 'cm_nova',
-          name: 'Кристальная нова',
-          short: 'Крист. нова',
+          name: 'Crystal Nova',
+          short: 'Crystal Nova',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Ледяной взрыв сильно тормозит всю зону',
@@ -342,8 +342,8 @@ const BAL = (function () {
         },
         {
           id: 'enigma',
-          name: 'Чёрная дыра',
-          short: 'Чёрная дыра',
+          name: 'Black Hole',
+          short: 'Black Hole',
           ring: '#c084fc',
           hi: '#f3e8ff',
           desc: 'Стягивает толпу в точку и наносит маг. урон',
@@ -374,8 +374,8 @@ const BAL = (function () {
       branches: [
         {
           id: 'beast',
-          name: 'Внутренний зверь',
-          short: 'Внутр. зверь',
+          name: 'Inner Beast',
+          short: 'Inner Beast',
           ring: '#5ad1ff',
           hi: '#d6f6ff',
           desc: 'Ускоряет стрельбу соседних башен',
@@ -389,8 +389,8 @@ const BAL = (function () {
         },
         {
           id: 'venge',
-          name: 'Аура мести',
-          short: 'Аура мести',
+          name: 'Vengeance Aura',
+          short: 'Vengeance Aura',
           ring: '#f0bd2e',
           hi: '#fff3a8',
           desc: 'Сильнее бьют и чаще критуют соседи',
@@ -404,8 +404,8 @@ const BAL = (function () {
         },
         {
           id: 'octarine',
-          name: 'Октарин',
-          short: 'Октарин',
+          name: 'Octarine Core',
+          short: 'Octarine Core',
           ring: '#c084fc',
           hi: '#f3e8ff',
           desc: 'Сокращает КД спеллов и слегка повышает дальность',
@@ -465,7 +465,7 @@ const BAL = (function () {
       shields: 0, regenPct: 0, unslowable: false, splits: 2, armorColor: '#7238ba',
     },
     miniboss: {
-      id: 'miniboss', name: 'Вожак', badge: 'Мини-босс · Реликвия', pillCls: 'boss',
+      id: 'miniboss', name: 'Вожак', badge: 'Мини-босс · Артефакт', pillCls: 'boss',
       isBoss: true, weight: 6, hpMul: 5.8, spd: 25, count: 1, bountyMul: 6.5, physResist: 0.15,
       shields: 3, regenPct: 0.003, unslowable: false, splits: 0, armorColor: '#9c6b1c',
     },
@@ -496,78 +496,78 @@ const BAL = (function () {
     },
   };
 
-  // Реликвии (выбор 1 из 3 после мини-боссов и боссов на волнах 5, 10, 15, 20, 25)
+  // Артефакты из Dota 2 (выбор 1 из 3 после мини-боссов и боссов на волнах 5, 10, 15, 20, 25)
   const RELICS = [
     {
       id: 'crit_splash',
-      name: 'Осколочный крит',
-      short: 'Крит-сплэш',
+      name: 'Battle Fury',
+      short: 'Battle Fury',
       desc: 'Криты наносят 35% урона всем врагам в радиусе 32',
     },
     {
       id: 'frost_vuln',
-      name: 'Хрупкий лёд',
-      short: 'Хрупкий лёд',
+      name: "Shiva's Guard",
+      short: "Shiva's Guard",
       desc: 'Замедленные и оглушённые враги получают +22% урона',
     },
     {
       id: 'arcane_burn',
-      name: 'Тайный ожог',
-      short: 'Тайный ожог',
+      name: 'Dagon',
+      short: 'Dagon',
       desc: 'Магические попадания сжигают +1.2% текущего HP цели',
     },
     {
       id: 'free_sell',
-      name: 'Гибкая тактика',
-      short: 'Продажа 100%',
+      name: 'Blink Dagger',
+      short: 'Blink Dagger',
       desc: 'Продажа любой башни возвращает 100% вложенного золота',
     },
     {
       id: 'greed_gold',
-      name: 'Алчность',
-      short: '+25% золота',
+      name: 'Hand of Midas',
+      short: 'Hand of Midas',
       desc: '+25% золота за убийства, но враги на 10% быстрее',
     },
     {
       id: 'boss_slayer',
-      name: 'Охотник на титанов',
-      short: '+30% по боссам',
+      name: 'Divine Rapier',
+      short: 'Divine Rapier',
       desc: 'Все башни наносят +30% урона по боссам и мини-боссам',
     },
     {
       id: 'aura_reach',
-      name: 'Резонанс аур',
-      short: 'Ауры +25%',
+      name: 'Assault Cuirass',
+      short: 'Assault Cuirass',
       desc: 'Радиус всех аур +25% и их бонусы сильнее на 20%',
     },
     {
       id: 'dot_master',
-      name: 'Едкое пламя',
-      short: 'Зоны +45%',
+      name: 'Radiance',
+      short: 'Radiance',
       desc: 'Урон огня, кислоты, яда и воронки увеличен на 45%',
     },
     {
       id: 'shield_breaker',
-      name: 'Пробой щитов',
-      short: '−2 щита / броня',
+      name: 'Desolator',
+      short: 'Desolator',
       desc: 'Атаки снимают 2 щита за удар и пробивают 15% физ. брони',
     },
     {
       id: 'cheap_evolve',
-      name: 'Дешёвая эволюция',
-      short: 'Апгрейд −25%',
+      name: "Aghanim's Shard",
+      short: "Aghanim's Shard",
       desc: 'Улучшение тиров и выбор ветки стоят на 25% дешевле',
     },
     {
       id: 'swift_hands',
-      name: 'Боевой темп',
-      short: '+15% скорость',
+      name: 'Moon Shard',
+      short: 'Moon Shard',
       desc: 'Все башни атакуют на 15% быстрее (с учётом лимита КД)',
     },
     {
       id: 'gold_interest',
-      name: 'Военная казна',
-      short: '+12% казна',
+      name: "Philosopher's Stone",
+      short: "Philosopher's Stone",
       desc: 'В начале каждой волны +12% к текущему золоту (до +120g)',
     },
   ];

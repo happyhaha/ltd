@@ -574,25 +574,46 @@ footer{
   background:linear-gradient(180deg,#fffaf0,#f3e5c8);
   border:2px solid #c99728;
   border-radius:12px;
-  padding:10px 12px;
+  padding:9px 11px;
   display:flex;
-  flex-direction:column;
-  gap:3px;
+  align-items:center;
+  gap:10px;
   box-shadow:0 2px 8px rgba(42,29,18,.12);
 }
 .relic-card:active{transform:scale(.99)}
-.relic-card b{font-size:14px;color:#2a1d12}
+.relic-card .rel-ico{
+  width:42px;
+  height:42px;
+  border-radius:8px;
+  border:2px solid #7d5918;
+  box-shadow:0 2px 6px rgba(0,0,0,.35);
+  object-fit:cover;
+  flex:none;
+  display:block;
+}
+.relic-card .rel-tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.relic-card b{font-size:14px;color:#2a1d12;line-height:1.15}
 .relic-card small{font-size:12px;color:#5c4632;line-height:1.3}
-.relic-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+.relic-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
 .relic-tag{
-  display:inline-block;
-  padding:2px 8px;
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 8px 2px 4px;
   border-radius:999px;
   background:#efe4fa;
   border:1px solid #b894dc;
   color:#3c1f5c;
   font-size:11.5px;
   font-weight:700;
+}
+.relic-tag img{
+  width:18px;
+  height:18px;
+  border-radius:4px;
+  object-fit:cover;
+  display:block;
+  flex:none;
 }
 .spell-ico{
   width:30px;
